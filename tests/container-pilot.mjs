@@ -1,0 +1,126 @@
+// A real Git checkout, MCP client, Docker workers and pinned Codex executable.
+// The two HTTP services are synthetic and never use production credentials.
+import { createServer } from 'node:http';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const image=process.argv[2];
+const structured=process.env.KALUT_LEGACY_RESPONSE!=='1';
+assert.ok(image);
+const dir=await mkdtemp(join(tmpdir(),'kalut-review-pilot-'));
+const gateway=execFileSync('docker',['network','inspect','bridge','--format','{{(index .IPAM.Config 0).Gateway}}'],{encoding:'utf8'}).trim();
+const git=(...args)=>execFileSync('git',args,{cwd:dir,encoding:'utf8'}).trim();
+let head, result;
+let groupingCalls = 0;
+const finding = {
+  identity:'output value', title:'Output value changed', description:'The consumer expects the original value.',
+  category:'compatibility', severity:'medium', confidence:0.9, policy_id:1, rule_id:'KALUT-42-0123456789ABCDEF',
+  location:{file:'file.txt',start_line:1,end_line:1}, recommendation:'Preserve the expected value.',
+  evidence:['The fixture changes the only stored value.'],
+};
+const members = ['1-1','2-1','3-1'];
+const models=[], tools=[];
+const server=createServer(async(req,res)=>{
+  try {
+    if(req.method!=='POST'){res.writeHead(405).end();return;}
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    const msg=JSON.parse(Buffer.concat(chunks));
+    const json=data=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
+    if(req.url==='/mcp'){
+      assert.equal(req.headers.authorization,'Bearer fixture-project');
+      const rpc=result=>json({jsonrpc:'2.0',id:msg.id,result});
+      if(msg.method==='initialize')return rpc({protocolVersion:msg.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}});
+      if(msg.method.startsWith('notifications/')){res.writeHead(202).end();return;}
+      const {name,arguments:args}=msg.params;tools.push(name);
+      let data={};
+      if(name==='prepare_merge_request_review'){
+        assert.equal(args.commit_sha,head);
+        assert.equal(args.owner_git_host,'github.com');
+        assert.equal(args.owner_git_id,1234);
+        const q=String.fromCharCode(96);
+        const values={provider:'github',external_id:'1',commit_sha:head};
+        data={review_job_id:17,status:'in_progress',correlation_key:'private-kalut-correlation',output_schema_version:'1.0',
+          system_prompt:Object.entries(values).map(([k,v])=>q+'merge_request.'+k+q+': '+q+v+q).join('\n')+
+            '\nRequired JSON Schema:\n'+q.repeat(3)+'json\n{"type":"object","required":["findings","summary"]}\n'+q.repeat(3)+
+            '\n## Part 2 — Review policies and trusted project context\n## Applicable policies\n### 1. File format\n- **KALUT-42-0123456789ABCDEF** Team policy: handle errors. Project policy: preserve file format.'};
+        if (structured) {
+          data.execution_plan = {
+            version:1, master_prompt:'Synthetic workflow instructions', merge_request:values,
+            agents:['reviewer1','reviewer2','reviewer3','orchestrator','judge'].map(role=>({role,prompt:'Assigned to '+role})),
+            execution:{parallel_reviewers:true,independent_contexts:true,judge_required:true},
+            policy:data.system_prompt.slice(data.system_prompt.indexOf('## Part 2')),
+            output_schema:{type:'object',required:['findings','summary']},
+          };
+          data.system_prompt = 'Legacy rendering must not be parsed by this pilot.';
+        }
+      }else if(name==='submit_merge_request_review'){
+        assert.equal(args.correlation_key,'private-kalut-correlation');result=args.review_result;
+        assert.equal(result.findings[0].policy_id,42);
+        data={review_job_id:17,status:'completed',receipt:{kind:'completed',review_job_id:17,receipt_id:'b3f8147b-e9eb-4bb4-9a01-bce94d29c302'}};
+      }else if(name==='get_review_status')data={review_job_id:17,status:'in_progress'};
+      return rpc({content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data});
+    }
+    if(req.url==='/v1/responses'){
+      assert.equal(req.headers.authorization,'Bearer fixture-model');
+      const prompt=JSON.stringify(msg.input);
+      assert.ok(!prompt.includes('private-kalut-correlation'));
+      if (structured) {
+        assert.ok(prompt.includes('Synthetic workflow instructions'));
+        assert.equal(prompt.match(/Assigned to /g)?.length,1);
+      }
+      assert.ok(prompt.includes('Team policy: handle errors.'));
+      assert.ok(prompt.includes('Project policy: preserve file format.'));
+      models.push(msg.model);
+      const props=msg.text.format.schema.properties;
+      let output;
+      if (props.findings) {
+        output = { findings: [finding] };
+      } else if (props.groups) {
+        groupingCalls++;
+        if (groupingCalls === 2) assert.ok(prompt.includes('missing_ids'));
+        output = { groups: [{ members: groupingCalls === 1 ? members.slice(1) : members, reason: 'One root cause.' }] };
+      } else if (props.accepted) {
+        const { policy_id, ...judgedFinding } = finding;
+        output = { accepted: [{ members, finding: judgedFinding }], rejected: [] };
+      } else {
+        assert.ok(prompt.includes('F1'));
+        output = { text: 'One confirmed issue.', comments: [{ id: 'F1', title: finding.title,
+          description: finding.description, recommendation: finding.recommendation }] };
+      }
+      const id='resp_'+models.length;
+      const events=[{type:'response.created',response:{id}},
+        {type:'response.output_item.done',item:{id:'msg_'+models.length,type:'message',role:'assistant',content:[{type:'output_text',text:JSON.stringify(output)}]}},
+        {type:'response.completed',response:{id,usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}];
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      return res.end(events.map(e=>'event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n').join(''));
+    }
+    console.log('Unhandled fixture route:',req.url);res.writeHead(404).end();
+  }catch(error){console.error('Fixture error:',error.message);res.writeHead(500).end();}
+});
+try{
+  server.listen(0,'0.0.0.0');await once(server,'listening');
+  const port=server.address().port;
+  git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+  await mkdir(join(dir,'.codex'));await mkdir(join(dir,'.kalut'));
+  await writeFile(join(dir,'.codex/config.toml'),'model_provider="fixture"\nmodel="fixture-small"\n[model_providers.fixture]\nname="Fixture"\nbase_url="http://'+gateway+':'+port+'/v1"\nenv_key="MODEL_API_KEY"\nwire_api="responses"\n');
+  await writeFile(join(dir,'.kalut/review.toml'),'[agents.judge.codex]\nmodel="fixture-judge"\n');
+  await writeFile(join(dir,'file.txt'),'base\n');git('add','.');git('commit','-qm','base');const base=git('rev-parse','HEAD');
+  await writeFile(join(dir,'file.txt'),'head\n');git('commit','-qam','head');head=git('rev-parse','HEAD');
+  const eventFile=join(dir,'event.json');
+  await writeFile(eventFile,JSON.stringify({pull_request:{number:1,title:'Fixture',html_url:'https://github.com/example/repo/pull/1',user:{login:'fixture',id:1234},base:{sha:base,ref:'main'},head:{sha:head,ref:'branch'}}}));
+  const cli=fileURLToPath(new URL('../bin/kalut-review.mjs',import.meta.url));
+  const child=spawn(process.execPath,[cli,'--image',image,'--no-comments'],{cwd:dir,stdio:'inherit',env:{
+    ...process.env,CODEX_HOME:dir,GITHUB_ACTIONS:'true',GITHUB_SERVER_URL:'https://github.com',GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:'example/repo',GITHUB_RUN_ID:'1',GITHUB_RUN_ATTEMPT:'1',
+    KALUT_MCP_URL:'http://127.0.0.1:'+port+'/mcp',KALUT_PROJECT_SECRET:'fixture-project',MODEL_API_KEY:'fixture-model'}});
+  const [code]=await once(child,'exit');
+  console.log('MCP calls:',tools,'Model calls:',models);
+  assert.equal(code,0);assert.equal(result.merge_request.commit_sha,head);assert.equal(result.summary.status,'commented');
+  assert.equal(result.findings.length,1);assert.match(result.findings[0].id,/^KX-[a-f0-9]{20}$/);
+  assert.equal(groupingCalls,2);assert.equal(models.filter(m=>m==='fixture-judge').length,1);assert.equal(models.length,7);
+  assert.equal(tools.filter(t=>t==='submit_merge_request_review').length,1);
+}finally{server.closeAllConnections();server.close();await rm(dir,{recursive:true,force:true});}

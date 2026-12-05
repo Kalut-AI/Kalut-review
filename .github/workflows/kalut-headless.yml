@@ -1,0 +1,102 @@
+name: Kalut headless review
+on:
+  workflow_call:
+    inputs:
+      harness:
+        description: Default codex or claude harness, overridden by trusted per-role settings
+        type: string
+        default: ''
+      kalut_mcp_url:
+        description: Kalut MCP URL for this project
+        type: string
+        default: ''
+      runner_label:
+        description: Dedicated Linux runner with Docker and access to Kalut and the selected providers
+        type: string
+        default: ubuntu-latest
+    secrets:
+      KALUT_PROJECT_SECRET:
+        required: true
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      MODEL_API_KEY:
+        description: Optional fallback for reviews using a single provider
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  group: kalut-headless-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      # github.workflow_sha would identify the caller. The reusable workflow's
+      # own job identity must be present, so older runners fail closed.
+      - name: Verify the reusable workflow identity
+        id: source
+        env:
+          WORKFLOW_JOB: ${{ toJSON(job) }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          const { workflow_repository, workflow_sha } = JSON.parse(process.env.WORKFLOW_JOB);
+          if (workflow_repository?.toLowerCase() !== 'kalut-ai/kalut-review' || !/^[0-9a-f]{40}$/.test(workflow_sha)) {
+            throw Error('Missing trusted Kalut workflow revision.');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, 'sha=' + workflow_sha + '\n');
+          JS
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: Kalut-AI/Kalut-review
+          ref: ${{ steps.source.outputs.sha }}
+          path: trusted
+          persist-credentials: false
+      - name: Build the stock workers and install the supervisor
+        working-directory: trusted
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          image="$(docker build --target headless --quiet .)"
+          id="$(docker image inspect --format '{{.Id}}' "$image")"
+          [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "KALUT_WORKER_IMAGE=$id" >> "$GITHUB_ENV"
+          npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+      # The change is data only. Install and build everything before checking it
+      # out, and run only the supervisor from the separate trusted directory.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: change
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Review the pinned pull request
+        working-directory: change
+        env:
+          KALUT_HARNESS: ${{ inputs.harness }}
+          KALUT_MCP_URL: ${{ inputs.kalut_mcp_url }}
+          KALUT_PROJECT_SECRET: ${{ secrets.KALUT_PROJECT_SECRET }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CODEX_HOME="$(mktemp -d)"
+          node "$GITHUB_WORKSPACE/trusted/bin/kalut-review.mjs"

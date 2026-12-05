@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { orchestrate } from '../src/contracts.mjs';
+
+const reference = { provider: 'gitlab', external_id: '42', commit_sha: 'a'.repeat(40) };
+const job = { review_job_id: 1, output_schema_version: '1.0' };
+const fields = { change_origin: {}, origin_evidence: {}, issue_type: {}, root_cause: {}, practice: {} };
+const contract = process.env.KALUT_TEST_REVIEW_SCHEMA
+  ? JSON.parse(readFileSync(process.env.KALUT_TEST_REVIEW_SCHEMA, 'utf8'))
+  : {
+    type: 'object', properties: {
+      findings: { type: 'array', items: { $ref: '#/$defs/StructuredFinding' } },
+      coverage: {}, positive_observations: {},
+    },
+    $defs: { StructuredFinding: { type: 'object', properties: fields } },
+  };
+const coverage = {
+  reviewed: [{ area: 'Failure-path testing' }],
+  not_reviewed: [{ area: 'Resource cleanup', reason: 'No resource lifecycle changes.' }],
+};
+const positive = {
+  category: 'testing', title: 'Failed save is tested', observation: 'A new test asserts the failure status.',
+  location: { file: 'save.test.js', start_line: 10, end_line: 13 },
+  evidence: ['The test checks the failed write response.'], confidence: 0.9,
+  change_origin: 'introduced', origin_evidence: ['The patch adds the assertion.'],
+};
+const issue = {
+  title: 'Pending count includes completed tasks', description: 'Finished items inflate the pending count.',
+  identity: 'summary counts all tasks', severity: 'high', confidence: 0.95, category: 'correctness',
+  recommendation: 'Filter out completed items.', evidence: ['The count uses every record.'],
+  policy_id: null, rule_id: null, location: { file: 'summary.js', start_line: 3, end_line: 4 },
+  change_origin: 'introduced', origin_evidence: ['The new summary adds the unfiltered count.'],
+  issue_type: 'incorrect_aggregation', root_cause: 'The count includes records in a terminal state.',
+  practice: 'Filter records by state before counting.',
+};
+
+function review({ clean = false, mutate = () => {}, schema = contract, policy = 'Review behavior.' } = {}) {
+  const agent = async (name, input, output) => {
+    if (name.startsWith('reviewer')) {
+      assert.ok(output.properties.findings.items.properties.root_cause);
+      const finding = structuredClone(issue);
+      if (name === 'reviewer2') finding.evidence = ['A mixed list yields two pending items instead of one.'];
+      return { findings: clean ? [] : [finding], coverage, positive_observations: clean ? [] : [positive] };
+    }
+    if (output.properties.groups) {
+      return { groups: clean ? [] : [{ members: input.required_ids, reason: 'Same cause and fix.' }] };
+    }
+    if (name === 'judge') {
+      assert.equal(input.reviewer_reports.length, 3);
+      const verdict = structuredClone({
+        accepted: clean ? [] : [{
+          members: input.required_ids, finding: issue,
+          supporting_evidence: input.required_ids.map(member => ({ member, index: 0 })),
+        }], rejected: [], coverage, positive_observations: clean ? [] : [positive],
+      });
+      mutate(verdict);
+      return verdict;
+    }
+    return { text: clean ? 'No findings.' : 'One finding.',
+      comments: input.findings.map(({ id, description, recommendation }) =>
+        ({ id, title: 'Check pending count', description, recommendation })) };
+  };
+  return orchestrate({ agent, policy, diff: 'synthetic', reference, job, schema });
+}
+
+test('frozen rule binding preserves evidence and growth metadata', async () => {
+  const rule = 'KALUT-42-0123456789ABCDEF';
+  const result = await review({
+    policy: '## Applicable policies\n- **' + rule + '** Count only pending items.',
+    mutate: v => {
+      delete v.accepted[0].finding.policy_id;
+      v.accepted[0].finding.rule_id = rule;
+    },
+  });
+  assert.equal(result.findings[0].policy_id, 42);
+  assert.equal(result.findings[0].root_cause, issue.root_cause);
+  assert.equal(result.findings[0].evidence.length, 2);
+  assert.deepEqual(result.coverage, coverage);
+});
+
+test('three reviewer observations become one attributed finding with verified evidence', async () => {
+  const result = await review();
+  assert.equal(result.findings.length, 1);
+  const [finding] = result.findings;
+  assert.equal(finding.title, 'Check pending count');
+  for (const key of Object.keys(fields)) assert.deepEqual(finding[key], issue[key]);
+  assert.equal(finding.evidence.length, 2);
+  assert.equal(finding.evidence[1], 'A mixed list yields two pending items instead of one.');
+  assert.ok(!('supporting_evidence' in finding));
+  assert.match(finding.id, /^KX-[a-f0-9]{20}$/);
+  assert.deepEqual(result.coverage, coverage);
+  assert.equal(result.positive_observations.length, 1);
+  const [p] = result.positive_observations;
+  assert.equal(p.reference, 'save.test.js:10-13');
+  assert.deepEqual(p.source_references, [p.reference]);
+  assert.equal(p.policy_id, null);
+  assert.equal(p.source, 'agent_reported');
+  assert.deepEqual(await review(), result);
+  if (process.env.KALUT_TEST_REVIEW_OUTPUT) {
+    writeFileSync(process.env.KALUT_TEST_REVIEW_OUTPUT, JSON.stringify(result, null, 2) + '\n');
+  }
+});
+
+test('zero findings do not imply strengths and a positive leaves the risk unchanged', async () => {
+  const clean = await review({ clean: true });
+  assert.deepEqual(clean.positive_observations, []);
+  const observed = await review({ clean: true, mutate: v => v.positive_observations.push(positive) });
+  assert.deepEqual(observed.summary, clean.summary);
+  assert.equal(observed.summary.status, 'approved');
+  assert.deepEqual(observed.findings, []);
+  assert.equal(observed.positive_observations.length, 1);
+});
+
+test('uncertain and pre-existing behavior may omit attribution proof', async () => {
+  for (const origin of ['uncertain', 'pre_existing']) {
+    const result = await review({ mutate: v => Object.assign(v.accepted[0].finding,
+      { change_origin: origin, origin_evidence: [] }) });
+    assert.equal(result.findings[0].change_origin, origin);
+  }
+});
+
+for (const [name, mutate, expected] of [
+  ['blank origin', v => v.accepted[0].finding.origin_evidence = [' '], /origin evidence/],
+  ['blank cause', v => v.accepted[0].finding.root_cause = ' ', /descriptor/],
+  ['unrelated evidence', v => v.accepted[0].supporting_evidence[0].member = '4-1', /supporting evidence/],
+  ['missing evidence index', v => v.accepted[0].supporting_evidence[0].index = 9, /supporting evidence/],
+  ['positive without origin', v => v.positive_observations[0].origin_evidence = [], /origin evidence/],
+  ['positive without proof', v => v.positive_observations[0].evidence = [], /concrete location/],
+  ['invalid location', v => v.positive_observations[0].location.end_line = 1, /concrete location/],
+  ['duplicate positive', v => v.positive_observations.push(positive), /Duplicate positive/],
+  ['coverage conflict', v => v.coverage.not_reviewed[0].area = ' failure-path  testing ', /Coverage/],
+  ['missing reason', v => v.coverage.not_reviewed[0].reason = ' ', /Coverage/],
+]) {
+  test('rejects ' + name, async () => assert.rejects(review({ mutate }), expected));
+}
+
+test('a previously prepared schema can request attribution alone', async () => {
+  const schema = { type: 'object', properties: { findings: { type: 'array', items: {
+    type: 'object', properties: { change_origin: {}, origin_evidence: {} },
+  } } } };
+  const { practice, root_cause, issue_type, ...legacy } = issue;
+  const agent = async (role, input, output) => {
+    if (role.startsWith('reviewer')) return { findings: [legacy] };
+    if (output.properties.groups) return { groups: [{ members: input.required_ids, reason: 'Same issue' }] };
+    if (role === 'judge') return { accepted: [{ members: input.required_ids, finding: legacy }], rejected: [] };
+    const { id, title, description, recommendation } = input.findings[0];
+    return { text: 'One issue', comments: [{ id, title, description, recommendation }] };
+  };
+  const result = await orchestrate({ agent, policy: '', diff: '', job, reference, schema });
+  assert.ok(!('positive_observations' in result) && !('coverage' in result));
+  assert.equal(result.findings[0].change_origin, 'introduced');
+  assert.ok(!('root_cause' in result.findings[0]));
+});

@@ -1,0 +1,34 @@
+name: Kalut review checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run supervisor and adapter tests
+        run: node --test tests/*.test.mjs
+      - name: Exercise isolated workers with fixture services
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$(docker build --target headless --quiet .)"
+          id="$(docker image inspect --format '{{.Id}}' "$image")"
+          [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          node tests/container-pilot.mjs "$id"

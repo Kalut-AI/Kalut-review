@@ -1,0 +1,160 @@
+import { createHash } from 'node:crypto';
+import { ensure, ReviewError, validate } from './common.mjs';
+import { checkAttribution, growthFields, growthReport, verifiedEvidence } from './growth.mjs';
+
+const str = { type: 'string' };
+const strings = { type: 'array', items: str };
+const integer = { type: 'integer' };
+const nullable = (type) => ({ type: [type, 'null'] });
+const list = items => ({ type: 'array', items });
+const object = properties => ({ type: 'object', properties, additionalProperties: false, required: Object.keys(properties) });
+const finding = object({
+  title: str, description: str, recommendation: str, evidence: strings,
+  category: str, severity: { type: 'string', enum: ['low','medium','high','critical'] },
+  confidence: { type: 'number' }, policy_id: nullable('integer'), rule_id: nullable('string'),
+  location: object({ file: str, start_line: integer, end_line: integer }),
+  identity: str,
+});
+export const candidatesSchema = object({ findings: list(finding) });
+const responseId = { $ref: '#/$defs/responseId' };
+function decisionSchema(properties) {
+  return { ...object(properties), $defs: { responseId: str } };
+}
+export const groupsSchema = decisionSchema({ groups: list(object({ members: list(responseId), reason: str })) });
+function verdictFor(findingSchema, report = {}) {
+  const accepted = { members: list(responseId), finding: findingSchema };
+  if (findingSchema.properties.root_cause) {
+    accepted.supporting_evidence = list(object({ member: responseId, index: integer }));
+  }
+  return decisionSchema({
+    accepted: list(object(accepted)),
+    rejected: list(object({ members: list(responseId), reason: str })),
+    ...report,
+  });
+}
+export const verdictSchema = verdictFor(finding);
+export const editSchema = decisionSchema({
+  text: str, comments: list(object({ id: responseId, title: str, description: str, recommendation: str })),
+});
+function frozenRuleCatalog(policy) {
+  // Kalut's headings are numbered by display order. Its generated rule IDs carry the actual policy ID.
+  const guidance = policy.split('\nAdditional execution rules:')[0];
+  if (!/^## Applicable policies\s*$/m.test(guidance)) return null;
+  const rules = new Map();
+  for (const match of guidance.matchAll(/^- \*\*(KALUT-([1-9]\d*)-[A-F0-9]{16})\*\*(?:\s|$)/gm)) {
+    const policyId = Number(match[2]);
+    if (Number.isSafeInteger(policyId)) rules.set(match[1], policyId);
+  }
+  return rules;
+}
+function citationSchema(ruleIds, findingSchema, report) {
+  const properties = { ...findingSchema.properties };
+  delete properties.policy_id;
+  properties.rule_id = ruleIds.length <= 250
+    ? { ...nullable('string'), enum: [...ruleIds, null] }
+    : nullable('string');
+  return verdictFor(object(properties), report);
+}
+async function completeDecisions(agent, role, stage, input, schema, requiredIds, readGroups) {
+  const allowed = new Set(requiredIds);
+  const request = { ...input, required_ids: requiredIds };
+  // An enum guides constrained decoding. Larger reviews still use the same exact coverage check.
+  const outputSchema = requiredIds.length > 0 && requiredIds.length <= 250
+    ? { ...schema, $defs: { responseId: { type: 'string', enum: requiredIds } } }
+    : schema;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = validate(schema, await agent(role, request, outputSchema), stage);
+    const groups = readGroups(response);
+    const seen = new Set();
+    const repeated = new Set();
+    let unknown = 0;
+    for (const ids of groups) {
+      for (const id of ids) {
+        if (!allowed.has(id)) unknown++;
+        else if (seen.has(id)) repeated.add(id);
+        else seen.add(id);
+      }
+    }
+    const missing = requiredIds.filter(id => !seen.has(id));
+    const empty = groups.filter(ids => ids.length === 0).length;
+    if (!missing.length && !repeated.size && !unknown && !empty) return response;
+
+    const counts = `${missing.length} missing, ${repeated.size} repeated, ${unknown} unknown, ${empty} empty groups`;
+    if (attempt === 1) {
+      throw new ReviewError(`${stage} did not account for every candidate exactly once after correction (${counts}).`, 'output_validation_failed');
+    }
+    console.warn(`Kalut review: retrying ${stage} (${counts}).`);
+    request.correction = {
+      instruction: 'Return the entire corrected answer. Use every required_ids entry exactly once. Omit empty groups. When required_ids is empty return empty decision lists.',
+      missing_ids: missing,
+      repeated_ids: [...repeated],
+      unknown_id_count: unknown,
+      empty_group_count: empty,
+    };
+  }
+}
+export async function orchestrate({ agent, policy, diff, reference, job, schema }) {
+  const context = { policy, diff };
+  const growth = growthFields(schema);
+  const findingSchema = object({ ...finding.properties, ...growth.finding });
+  const reviewerSchema = object({ findings: list(findingSchema), ...growth.report });
+  const attempts = await Promise.allSettled([1,2,3].map(async number => {
+    const res = await agent('reviewer' + number, context, reviewerSchema);
+    const { findings, ...report } = validate(reviewerSchema, res, 'Reviewer');
+    return { report, candidates: findings.map((item, i) =>
+      ({ id: number + '-' + (i + 1), finding: item })) };
+  }));
+  const failed = attempts.find(attempt => attempt.status === 'rejected');
+  if (failed) throw failed.reason;
+  const candidates = attempts.flatMap(attempt => attempt.value.candidates);
+  const byId = new Map(candidates.map(c => [c.id, c.finding]));
+  const ids = candidates.map(x => x.id);
+  const grouped = await completeDecisions(agent, 'orchestrator', 'candidate grouping', {
+    ...context, candidates,
+    task: 'Group all candidates by shared defect. Copy each candidate.id exactly once into a members list. Keep singletons. Return groups: [] for no candidates.',
+  }, groupsSchema, ids, output => output.groups.map(group => group.members));
+  const rules = frozenRuleCatalog(policy);
+  const ruleIds = rules ? [...rules.keys()] : undefined;
+  const judgeSchema = rules ? citationSchema(ruleIds, findingSchema, growth.report)
+    : verdictFor(findingSchema, growth.report);
+  const verdict = await completeDecisions(agent, 'judge', 'policy judgment', {
+    ...context, candidates, groups: grouped.groups,
+    ...(Object.keys(growth.report).length ? { reviewer_reports: attempts.map(a => a.value.report) } : {}),
+    allowed_rule_ids: ruleIds,
+    task: 'Verify every candidate. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue. Reject an unsupported policy claim.',
+  }, judgeSchema, ids, output => [...output.accepted, ...output.rejected].map(group => group.members));
+  const findings = verdict.accepted.map(decision => {
+    const { identity, ...result } = decision.finding;
+    checkAttribution(result);
+    result.evidence = verifiedEvidence(decision, byId);
+    ensure(identity.trim() && result.location.start_line > 0 && result.location.end_line >= result.location.start_line &&
+      result.evidence.some(value => value.trim()), 'Judge supplied an unsupported finding.', 'output_validation_failed');
+    if (rules && result.rule_id != null) {
+      ensure(rules.has(result.rule_id), 'Policy judgment cited a rule outside the frozen review context.', 'output_validation_failed');
+      result.policy_id = rules.get(result.rule_id);
+    }
+    if (result.policy_id == null) delete result.policy_id;
+    if (result.rule_id == null) delete result.rule_id;
+    const key = [result.location.file, result.rule_id || '', identity.trim().toLowerCase()];
+    result.fingerprint = createHash('sha256').update(JSON.stringify(key)).digest('hex');
+    result.id = 'KX-' + result.fingerprint.slice(0, 20);
+    return result;
+  });
+  ensure(new Set(findings.map(x => x.id)).size === findings.length, 'Duplicate accepted finding identity.');
+  // Keep public finding IDs and fingerprints under supervisor control. The editor only needs short references.
+  const drafts = findings.map(({ fingerprint, ...finding }, index) => ({ ...finding, id: 'F' + (index + 1) }));
+  const edits = await completeDecisions(agent, 'orchestrator', 'comment editing', {
+    task: 'Edit one comment per accepted finding. Copy its short id exactly into comments[].id. Return comments: [] for no findings and summarize the verdict.',
+    findings: drafts, policy,
+  }, editSchema, drafts.map(draft => draft.id), output => output.comments.map(comment => [comment.id]));
+  const comments = new Map(edits.comments.map(({ id, ...text }) => [id, text]));
+  const severities = ['critical', 'high', 'medium', 'low'];
+  const risk = severities.find(level => findings.some(f => f.severity === level)) || 'low';
+  const status = ['critical','high'].includes(risk) ? 'changes_requested' : findings.length ? 'commented' : 'approved';
+  return validate(schema, {
+    schema_version: job.output_schema_version, review_run_id: job.review_job_id, merge_request: reference,
+    summary: { status, risk_level: risk, text: edits.text },
+    ...growthReport(verdict),
+    findings: findings.map((finding, index) => ({ ...finding, ...comments.get(drafts[index].id) })),
+  }, 'Kalut result');
+}
