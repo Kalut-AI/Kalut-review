@@ -57,6 +57,10 @@ effort = "medium"
 model = "gpt-5.4"
 effort = "high"
 
+[agents.orchestrator]
+model = "gpt-5.4-mini"
+effort = "medium"
+
 [agents.judge]
 model = "gpt-5.4"
 effort = "high"
@@ -64,7 +68,7 @@ effort = "high"
 
 Choose either field independently. Omit `effort` to keep the role’s existing effort. For a Claude judge, set `harness = "claude"`, `model = "sonnet"` and an appropriate effort in `[agents.judge]`. Each model must be available through the chosen provider. The adapter passes effort as Codex `model_reasoning_effort` or Claude Code `--effort`. Check the chosen model’s supported levels before running CI.
 
-The supervisor sends only the explicit role-level `model` and `effort` choices as `agent_settings` alongside merge request metadata. Upgrade Core before enabling these fields. Kalut saves the choices in `execution_plan.agents` for that review. An existing prepared plan retains its saved choices on replay. Use a new attempt key to change them. Roles without these fields keep their local settings. The orchestrator continues to use local provider settings.
+The supervisor sends only the explicit role-level `model` and `effort` choices as `agent_settings` alongside merge request metadata. Upgrade Core before enabling these fields. Kalut saves the choices in `execution_plan.agents` for that review. An existing prepared plan retains its saved choices on replay. Use a new attempt key to change them. Roles without these fields keep their local settings. The orchestrator uses its selected model and effort for both grouping and comment editing. Older `[agents.orchestrator.codex]` settings still work as local defaults.
 
 The same file accepts the following settings.
 
@@ -73,6 +77,22 @@ The same file accepts the following settings.
 - `[codex]` and `[codex.model_providers.<id>]` configure the Responses provider, including `base_url` and an `env_key` ending in `_API_KEY`. `[claude]` can set a default model. Keep credentials in CI.
 - Provider-specific role settings such as `[agents.judge.codex]` override provider defaults. Direct role selections override those settings. Explicit Codex `-c` options take precedence for a fresh run.
 - Set `instructions_file` under an agent to use its own prompt file from the protected commit. The runner keeps provider routes, credential names and local prompts out of the preparation arguments.
+
+### Configure a Codex provider once
+
+For a review-specific gateway, keep the following tables in `.kalut/config.toml` alongside the agent settings. The top-level `harness = "codex"` selects the executable. The `model_provider` value selects a named provider configured for that executable. All Codex roles inherit the provider unless they override it.
+
+```toml
+[codex]
+model_provider = "company"
+
+[codex.model_providers.company]
+base_url = "https://models.example.com/v1"
+env_key = "COMPANY_API_KEY"
+wire_api = "responses"
+```
+
+Define the named provider here or supply it through the runner’s native Codex configuration. The runner reads the protected base commit’s `.codex/config.toml` itself and writes only the selected provider and model settings to the isolated worker. For interactive Codex, put provider routing in the user’s `~/.codex/config.toml`. See [Codex provider configuration and project restrictions](https://developers.openai.com/codex/config-advanced/). Claude Code roles use their own adapter and `ANTHROPIC_API_KEY`.
 
 ### GitHub Actions
 

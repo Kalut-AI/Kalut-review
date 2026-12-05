@@ -15,7 +15,6 @@ export function harnessName(value) {
 export function agentSettings(role, { model, effort }, harness) {
   const settings = {};
   if (model === undefined && effort === undefined) return settings;
-  ensure(role !== 'orchestrator', 'The orchestrator uses local provider settings.', 'context_unavailable');
   if (model !== undefined) {
     ensure(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,199}$/.test(model),
       'Invalid model for ' + role + '.', 'context_unavailable');

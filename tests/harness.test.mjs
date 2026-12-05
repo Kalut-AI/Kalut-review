@@ -197,6 +197,8 @@ test('one protected Kalut config controls the review and exposes only explicit p
       'base_url="https://private.invalid/v1"', 'env_key="COMPANY_API_KEY"',
       '[agents.reviewer1]', 'model="alpha"', 'effort="low"',
       '[agents.reviewer2]', 'effort="medium"', '[agents.reviewer3]', 'model="gamma"',
+      '[agents.orchestrator]', 'model="editor"', 'effort="low"',
+      '[agents.orchestrator.codex]', 'model="legacy-editor"', 'model_reasoning_effort="high"',
       '[agents.judge]', 'harness="claude"', 'model="opus"', 'effort="high"',
       'instructions_file=".kalut/judge.md"',
     ].join('\n'));
@@ -207,7 +209,10 @@ test('one protected Kalut config controls the review and exposes only explicit p
     const config = await configFor('HEAD',{});
     assert.equal(config.endpoint,'https://fixture.invalid/mcp');
     assert.deepEqual(config.agentSettings,{reviewer1:{model:'alpha',effort:'low'},reviewer2:{effort:'medium'},
-      reviewer3:{model:'gamma'},judge:{model:'opus',effort:'high'}});
+      reviewer3:{model:'gamma'},orchestrator:{model:'editor',effort:'low'},judge:{model:'opus',effort:'high'}});
+    assert.equal(config.agents.orchestrator.codex.model,'editor');
+    assert.equal(config.agents.orchestrator.codex.model_reasoning_effort,'low');
+    assert.equal(config.agents.orchestrator.codex.model_provider,'gateway');
     assert.equal(config.agents.reviewer2.codex.model,'native-private');
     assert.equal(config.agents.reviewer1.codex.model_reasoning_effort,'low');
     assert.equal(config.agents.reviewer1.codex.model_providers.gateway.env_key,'COMPANY_API_KEY');
@@ -215,7 +220,14 @@ test('one protected Kalut config controls the review and exposes only explicit p
     assert.deepEqual(config.agents.judge.claude,{model:'opus',effort:'high'});
     const cli = await configFor('HEAD',{config:['model_reasoning_effort="xhigh"']});
     assert.equal(cli.agentSettings.reviewer1.effort,'xhigh');
+    assert.equal(cli.agentSettings.orchestrator.effort,'xhigh');
     assert.equal(cli.agentSettings.judge.effort,'high');
+    await writeFile('.kalut/config.toml','[agents.orchestrator.codex]\nmodel="legacy-editor"\nmodel_reasoning_effort="high"');
+    commit();
+    const legacy = await configFor('HEAD',{});
+    assert.equal(legacy.agents.orchestrator.codex.model,'legacy-editor');
+    assert.equal(legacy.agents.orchestrator.codex.model_reasoning_effort,'high');
+    assert.deepEqual(legacy.agentSettings,{});
     await writeFile('.kalut/config.toml','');
     commit();
     assert.deepEqual((await configFor('HEAD',{})).agentSettings,{});

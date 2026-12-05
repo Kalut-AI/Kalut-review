@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parse } from 'smol-toml';
+import { orchestrate } from '../src/contracts.mjs';
+import { executeRole } from '../src/harness.mjs';
 import { executionFailure, failure, RoleFailure } from '../src/role-result.mjs';
 import { roles } from '../src/common.mjs';
 import { frozen } from '../src/mcp.mjs';
@@ -62,7 +68,7 @@ test('permanent Claude API errors do not spend the retry budget', () => {
 test('each role receives only its frozen model and effort, retaining local provider routes', () => {
   const selections = {
     reviewer1: {model:'alpha',effort:'low'}, reviewer2: {model:'beta',effort:'medium'},
-    reviewer3: {effort:'high'}, judge: {model:'opus',effort:'max'},
+    reviewer3: {effort:'high'}, orchestrator: {model:'editor',effort:'low'}, judge: {model:'opus',effort:'max'},
   };
   const agents = plan.agents.map(agent => ({ ...agent, ...selections[agent.role] })).reverse();
   const bundle = frozen({...prepared, execution_plan:{...plan,agents}});
@@ -71,13 +77,38 @@ test('each role receives only its frozen model and effort, retaining local provi
     : {harness:'codex',codex:{model:'base',model_reasoning_effort:'medium',model_provider:'private'}}]));
   const workers = workerProfiles(profiles,bundle);
   assert.deepEqual(workers.judge.claude, selections.judge);
-  for (const role of ['reviewer1','reviewer2','reviewer3']) {
+  for (const role of ['reviewer1','reviewer2','reviewer3','orchestrator']) {
     assert.deepEqual(workers[role].codex, {model:selections[role].model ?? 'base',
       model_reasoning_effort:selections[role].effort,model_provider:'private'});
   }
-  assert.deepEqual(workers.orchestrator.codex, profiles.orchestrator.codex);
+  assert.equal(profiles.orchestrator.codex.model, 'base');
   assert.equal(profiles.reviewer1.codex.model, 'base');
   assert.equal(profiles.judge.claude.model, 'sonnet');
+});
+
+test('grouping and editing both dispatch the frozen orchestrator settings to Codex', async t => {
+  const home = await mkdtemp(join(tmpdir(),'kalut-orchestrator-'));
+  t.after(() => rm(home,{recursive:true,force:true}));
+  const agents = plan.agents.map(a => a.role === 'orchestrator' ? {...a,model:'editor',effort:'low'} : a);
+  const bundle = frozen({...prepared,execution_plan:{...plan,agents}});
+  const profiles = Object.fromEntries(roles.map(role => [role,{harness:'codex',codex:{model:'base'}}]));
+  const workers = workerProfiles(profiles,bundle);
+  const stages = [];
+  const agent = async (role,context,schema) => {
+    if (role.startsWith('reviewer')) return {findings:[]};
+    if (role === 'judge') return {accepted:[],rejected:[]};
+    const result = await executeRole({...workers[role],context,schema},home,async (_,args) => {
+      const config = parse(await readFile(join(home,'config.toml'),'utf8'));
+      stages.push([schema.properties.groups ? 'grouping' : 'editing',config.model,config.model_reasoning_effort]);
+      const output = schema.properties.groups ? {groups:[]} : {text:'No issues found.',comments:[]};
+      await writeFile(args[args.indexOf('-o')+1],JSON.stringify(output));
+      return {code:0,text:''};
+    });
+    assert.equal(result.code,0);
+    return result.value;
+  };
+  await orchestrate({agent,policy:bundle.policy,diff:'',reference:ref,job:prepared,schema:bundle.schema});
+  assert.deepEqual(stages,[['grouping','editor','low'],['editing','editor','low']]);
 });
 
 test('invalid worker settings fail before executing a role', () => {
@@ -87,14 +118,16 @@ test('invalid worker settings fail before executing a role', () => {
     {effort:'extreme'},{effort:null},{effort:['medium']}]) {
     assert.throws(() => modify('reviewer2',patch), {reason:'context_unavailable'});
   }
-  assert.throws(() => modify('orchestrator',{model:'override'}), {reason:'context_unavailable'});
+  assert.throws(() => modify('orchestrator',{model:'--flag'}), {reason:'context_unavailable'});
   const profiles = Object.fromEntries(roles.map(role => [role,{harness:'claude',claude:{}}]));
+  assert.deepEqual(workerProfiles(profiles,modify('orchestrator',{model:'sonnet',effort:'medium'})).orchestrator.claude,
+    {model:'sonnet',effort:'medium'});
   assert.throws(() => workerProfiles(profiles,modify('judge',{effort:'minimal'})), /reasoning effort/);
 });
 
 test('supervisor transmits role selections and catches changed or missing settings before workers start', async () => {
   const ev = { head:ref.commit_sha, id:ref.external_id, provider:ref.provider, metadata:{commit_sha:ref.commit_sha} };
-  const selections = {reviewer1:{model:'alpha',effort:'medium'}, judge:{model:'opus'}};
+  const selections = {reviewer1:{model:'alpha',effort:'medium'}, orchestrator:{model:'editor',effort:'low'}, judge:{model:'opus'}};
   for (const altered of [false,'changed','missing']) {
     const calls = [];
     const mcp = {async call(name,args) {
@@ -102,7 +135,7 @@ test('supervisor transmits role selections and catches changed or missing settin
       if (name === 'prepare_merge_request_review') {
         assert.deepEqual(args,{...ev.metadata,agent_settings:selections});
         return {...prepared,execution_plan:{...plan,agents:plan.agents.map(a => {
-          if (altered && a.role === 'judge') return altered === 'missing' ? a : {...a,model:'different'};
+          if (altered && a.role === 'orchestrator') return altered === 'missing' ? a : {...a,model:'different'};
           return {...a,...selections[a.role]};
         })}};
       }

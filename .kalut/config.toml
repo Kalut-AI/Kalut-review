@@ -26,6 +26,10 @@ effort = "medium"
 model = "gpt-5.4"
 effort = "high"
 
+[agents.orchestrator]
+model = "gpt-5.4-mini"
+effort = "medium"
+
 [agents.judge]
 model = "gpt-5.4"
 effort = "high"
