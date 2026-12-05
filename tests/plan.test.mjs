@@ -58,3 +58,72 @@ test('permanent Claude API errors do not spend the retry budget', () => {
     assert.equal(new RoleFailure('judge', actual).retryable, false);
   }
 });
+
+test('each role receives only its frozen model and effort, retaining local provider routes', () => {
+  const selections = {
+    reviewer1: {model:'alpha',effort:'low'}, reviewer2: {model:'beta',effort:'medium'},
+    reviewer3: {effort:'high'}, judge: {model:'opus',effort:'max'},
+  };
+  const agents = plan.agents.map(agent => ({ ...agent, ...selections[agent.role] })).reverse();
+  const bundle = frozen({...prepared, execution_plan:{...plan,agents}});
+  const profiles = Object.fromEntries(roles.map(role => [role, role === 'judge'
+    ? {harness:'claude',claude:{model:'sonnet'}}
+    : {harness:'codex',codex:{model:'base',model_reasoning_effort:'medium',model_provider:'private'}}]));
+  const workers = workerProfiles(profiles,bundle);
+  assert.deepEqual(workers.judge.claude, selections.judge);
+  for (const role of ['reviewer1','reviewer2','reviewer3']) {
+    assert.deepEqual(workers[role].codex, {model:selections[role].model ?? 'base',
+      model_reasoning_effort:selections[role].effort,model_provider:'private'});
+  }
+  assert.deepEqual(workers.orchestrator.codex, profiles.orchestrator.codex);
+  assert.equal(profiles.reviewer1.codex.model, 'base');
+  assert.equal(profiles.judge.claude.model, 'sonnet');
+});
+
+test('invalid worker settings fail before executing a role', () => {
+  const modify = (role, patch) => frozen({...prepared, execution_plan:{...plan,
+    agents:plan.agents.map(a => a.role === role ? {...a,...patch} : a)}});
+  for (const patch of [{model:''},{model:'--flag'},{model:'a'.repeat(201)},{model:42},{model:'two words'},
+    {effort:'extreme'},{effort:null},{effort:['medium']}]) {
+    assert.throws(() => modify('reviewer2',patch), {reason:'context_unavailable'});
+  }
+  assert.throws(() => modify('orchestrator',{model:'override'}), {reason:'context_unavailable'});
+  const profiles = Object.fromEntries(roles.map(role => [role,{harness:'claude',claude:{}}]));
+  assert.throws(() => workerProfiles(profiles,modify('judge',{effort:'minimal'})), /reasoning effort/);
+});
+
+test('supervisor transmits role selections and catches changed or missing settings before workers start', async () => {
+  const ev = { head:ref.commit_sha, id:ref.external_id, provider:ref.provider, metadata:{commit_sha:ref.commit_sha} };
+  const selections = {reviewer1:{model:'alpha',effort:'medium'}, judge:{model:'opus'}};
+  for (const altered of [false,'changed','missing']) {
+    const calls = [];
+    const mcp = {async call(name,args) {
+      calls.push(name);
+      if (name === 'prepare_merge_request_review') {
+        assert.deepEqual(args,{...ev.metadata,agent_settings:selections});
+        return {...prepared,execution_plan:{...plan,agents:plan.agents.map(a => {
+          if (altered && a.role === 'judge') return altered === 'missing' ? a : {...a,model:'different'};
+          return {...a,...selections[a.role]};
+        })}};
+      }
+      if (name === 'get_review_status') return {review_job_id:prepared.review_job_id,status:'in_progress'};
+      if (name === 'submit_merge_request_review') return {review_job_id:prepared.review_job_id,status:'completed',
+        receipt:{kind:'completed',review_job_id:prepared.review_job_id,receipt_id:'abcdef01-0000-0000-0000-abcdef012345'}};
+      return {};
+    }};
+    let started = false;
+    const result = supervise({mcp,ev,selections,signal:new AbortController().signal,review:async (_,bundle) => {
+      started = true;
+      assert.deepEqual(bundle.settings,selections);
+      return {merge_request:ref,findings:[],summary:{status:'commented'}};
+    }});
+    if (altered) {
+      await assert.rejects(result,/requested settings/);
+      assert.equal(started,false);
+      assert.equal(calls.at(-1),'report_review_failure');
+    } else {
+      assert.equal(await result,0);
+      assert.equal(calls.at(-1),'submit_merge_request_review');
+    }
+  }
+});

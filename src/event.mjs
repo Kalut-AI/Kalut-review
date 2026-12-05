@@ -41,7 +41,7 @@ export async function gitText(commit, path, optional = false) {
   // git show reads the pinned blob without following a checkout symlink.
   const spec = commit + ':' + path;
   const tree = await run('git', ['ls-tree', '-z', commit, '--', ':(literal)' + path]);
-  if (!tree.text && optional) return '';
+  if (!tree.text && optional) return undefined;
   ensure(/^100(644|755) blob /.test(tree.text), 'Missing regular configuration file: ' + path);
   return (await run('git', ['show', spec], { limit: 1024 * 1024 })).text;
 }

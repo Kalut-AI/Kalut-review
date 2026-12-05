@@ -176,3 +176,76 @@ test('separate Codex gateways and provider variables cannot share an implicit or
   assert.equal(modelCredentials({ first,second },env).second.value,'two');
   assert.equal(modelCredentials({ first,repeat:first },{ MODEL_API_KEY:'generic' }).first.value,'generic');
 });
+
+test('one protected Kalut config controls the review and exposes only explicit per-role selections', async t => {
+  const dir = await temporary(t);
+  const cwd = process.cwd();
+  const saved = {...process.env};
+  try {
+    process.chdir(dir);
+    process.env.CODEX_HOME = dir;
+    delete process.env.KALUT_MCP_URL;
+    delete process.env.KALUT_HARNESS;
+    const git = (...args) => execFileSync('git',args);
+    git('init','-q');
+    await mkdir('.kalut');
+    await writeFile('config.toml','model="native-private"\n');
+    await writeFile('.kalut/review.toml','harness="invalid-legacy"\n');
+    await writeFile('.kalut/config.toml', [
+      'harness="codex"', '[mcp_servers.kalut]', 'url="https://fixture.invalid/mcp"',
+      '[codex]', 'model_provider="gateway"', '[codex.model_providers.gateway]',
+      'base_url="https://private.invalid/v1"', 'env_key="COMPANY_API_KEY"',
+      '[agents.reviewer1]', 'model="alpha"', 'effort="low"',
+      '[agents.reviewer2]', 'effort="medium"', '[agents.reviewer3]', 'model="gamma"',
+      '[agents.judge]', 'harness="claude"', 'model="opus"', 'effort="high"',
+      'instructions_file=".kalut/judge.md"',
+    ].join('\n'));
+    await writeFile('.kalut/judge.md','Trusted judge');
+    const commit = () => {git('add','.kalut');git('-c','user.name=Fixture','-c','user.email=test@example.org','commit','-qm','fixture');};
+    commit();
+    await writeFile('.kalut/config.toml','[agents.judge]\nmodel="untrusted"');
+    const config = await configFor('HEAD',{});
+    assert.equal(config.endpoint,'https://fixture.invalid/mcp');
+    assert.deepEqual(config.agentSettings,{reviewer1:{model:'alpha',effort:'low'},reviewer2:{effort:'medium'},
+      reviewer3:{model:'gamma'},judge:{model:'opus',effort:'high'}});
+    assert.equal(config.agents.reviewer2.codex.model,'native-private');
+    assert.equal(config.agents.reviewer1.codex.model_reasoning_effort,'low');
+    assert.equal(config.agents.reviewer1.codex.model_providers.gateway.env_key,'COMPANY_API_KEY');
+    assert.equal(config.agents.judge.instructions,'Trusted judge');
+    assert.deepEqual(config.agents.judge.claude,{model:'opus',effort:'high'});
+    const cli = await configFor('HEAD',{config:['model_reasoning_effort="xhigh"']});
+    assert.equal(cli.agentSettings.reviewer1.effort,'xhigh');
+    assert.equal(cli.agentSettings.judge.effort,'high');
+    await writeFile('.kalut/config.toml','');
+    commit();
+    assert.deepEqual((await configFor('HEAD',{})).agentSettings,{});
+    for (const [text,error] of [['[agents.reviewer_1]\nmodel="oops"',/Unknown Kalut review role/],
+      ['[agents.reviewer1]\neffort="bad"',/reasoning effort/],['[agents.judge]\nmodel="--flag"',/Invalid model/]]) {
+      await writeFile('.kalut/config.toml',text);
+      commit();
+      await assert.rejects(configFor('HEAD',{}),error);
+    }
+  } finally {
+    process.chdir(cwd);
+    for (const name of ['CODEX_HOME','KALUT_MCP_URL','KALUT_HARNESS']) {
+      if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+    }
+  }
+});
+
+test('worker adapters receive the configured effort through native options', async t => {
+  const home = await temporary(t);
+  const c = await executeRole({...claude,claude:{model:'opus',effort:'high'}},home,async (_,args) => {
+    assert.deepEqual(args.slice(-4),['--model','opus','--effort','high']);
+    return {code:0,text:JSON.stringify(envelope)};
+  });
+  assert.equal(c.code,0);
+  const g = await executeRole({...codex,codex:{model:'alpha',model_reasoning_effort:'low'}},home,async (_,args) => {
+    const config = await readFile(join(home,'config.toml'),'utf8');
+    assert.match(config,/model = "alpha"/);
+    assert.match(config,/model_reasoning_effort = "low"/);
+    await writeFile(args[args.indexOf('-o')+1],JSON.stringify(ok));
+    return {code:0,text:''};
+  });
+  assert.equal(g.code,0);
+});

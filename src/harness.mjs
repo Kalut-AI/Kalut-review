@@ -10,6 +10,33 @@ export function harnessName(value) {
   return value;
 }
 
+// Only these two values may cross the MCP boundary. Provider routing and
+// credentials always come from the trusted local worker configuration.
+export function agentSettings(role, { model, effort }, harness) {
+  const settings = {};
+  if (model === undefined && effort === undefined) return settings;
+  ensure(role !== 'orchestrator', 'The orchestrator uses local provider settings.', 'context_unavailable');
+  if (model !== undefined) {
+    ensure(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,199}$/.test(model),
+      'Invalid model for ' + role + '.', 'context_unavailable');
+    settings.model = model;
+  }
+  if (effort !== undefined) {
+    const levels = harness === 'claude' ? ['low','medium','high','xhigh','max']
+      : ['none','minimal','low','medium','high','xhigh','max','ultra'];
+    ensure(levels.includes(effort), 'Invalid reasoning effort for ' + role + '.', 'context_unavailable');
+    settings.effort = effort;
+  }
+  return settings;
+}
+
+export function codexSettings({ model, effort }) {
+  const options = {};
+  if (model !== undefined) options.model = model;
+  if (effort !== undefined) options.model_reasoning_effort = effort;
+  return options;
+}
+
 export function modelKey(profile) {
   const harness = harnessName(profile.harness ?? 'codex');
   if (harness === 'claude') return 'ANTHROPIC_API_KEY';
@@ -68,6 +95,7 @@ async function claudeReview(profile, home, options, execute) {
     '--allowedTools','Read,Glob,Grep','--add-dir','/snapshot','--output-format','json',
     '--json-schema',JSON.stringify(profile.schema)];
   if (profile.claude?.model) args.push('--model',profile.claude.model);
+  if (profile.claude?.effort) args.push('--effort',profile.claude.effort);
   options.env.CLAUDE_CONFIG_DIR = home;
   options.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
   const result = await execute(bin + 'claude', args, options);

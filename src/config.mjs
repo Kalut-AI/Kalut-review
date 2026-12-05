@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { parse } from 'smol-toml';
 import { ensure, roles } from './common.mjs';
 import { gitText } from './event.mjs';
-import { harnessName, modelKey } from './harness.mjs';
+import { agentSettings, codexSettings, harnessName, modelKey } from './harness.mjs';
 
 function table(value) { return value && typeof value === 'object' && !Array.isArray(value); }
 export function overlay(...layers) {
@@ -52,8 +52,9 @@ export function workerCodex(config) {
 }
 
 export async function configFor(base, options) {
-  const review = parse(await gitText(base, '.kalut/review.toml', true));
-  const projectConfig = parse(await gitText(base, '.codex/config.toml', true));
+  const file = await gitText(base, '.kalut/config.toml', true);
+  const review = parse(file ?? await gitText(base, '.kalut/review.toml', true) ?? '');
+  const projectConfig = parse(await gitText(base, '.codex/config.toml', true) ?? '');
   const homeFile = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
   const home = await readFile(homeFile, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -62,25 +63,39 @@ export async function configFor(base, options) {
   const native = overlay(parse(home), projectConfig,
     options['codex-config'] && parse(await readFile(options['codex-config'], 'utf8')));
   const settings = cliSettings(options.config || []);
-  const mcp = overlay(native, review.codex, settings).mcp_servers?.kalut || {};
+  const mcp = overlay(native.mcp_servers?.kalut, review.codex?.mcp_servers?.kalut,
+    review.mcp_servers?.kalut, settings.mcp_servers?.kalut);
   const projectKey = mcp.bearer_token_env_var || 'KALUT_PROJECT_SECRET';
   const defaultHarness = harnessName(process.env.KALUT_HARNESS || (review.harness ?? 'codex'));
   const agents = {};
+  const selections = {};
+  ensure(review.agents === undefined || table(review.agents), 'Expected an agents table in the Kalut config.');
+  for (const role of Object.keys(review.agents ?? {})) {
+    ensure(roles.includes(role), 'Unknown Kalut review role: ' + role);
+    ensure(table(review.agents[role]), 'Expected a settings table for ' + role + '.');
+  }
   for (const name of roles) {
     const role = review.agents?.[name] || {};
     const instructions = role.instructions_file ? await gitText(base, role.instructions_file)
       : await readFile(new URL('../agents/' + name + '.md', import.meta.url), 'utf8');
     const harness = harnessName(role.harness ?? defaultHarness);
     const profile = { harness, instructions, customInstructions:Boolean(role.instructions_file) };
+    // Never forward implicit defaults, native profiles or provider configuration.
+    const cli = harness === 'codex' ? settings : {};
+    const selected = agentSettings(name, {
+      model: role.model === undefined ? undefined : cli.model ?? role.model,
+      effort: role.effort === undefined ? undefined : cli.model_reasoning_effort ?? role.effort,
+    }, harness);
+    if (Object.keys(selected).length) selections[name] = selected;
     if (harness === 'claude') {
-      const model = role.claude?.model ?? review.claude?.model;
+      const model = selected.model ?? role.claude?.model ?? review.claude?.model;
       ensure(model === undefined || (typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,199}$/.test(model)),
         'Invalid Claude model name.');
-      agents[name] = { ...profile, claude:{ model } };
+      agents[name] = { ...profile, claude:{ model, ...selected } };
       continue;
     }
     const codex = overlay({ model: name === 'judge' ? 'gpt-5.4' : 'gpt-5.4-mini',
-      model_reasoning_effort: name === 'judge' ? 'high' : 'medium' }, native, review.codex, role.codex, settings);
+      model_reasoning_effort: name === 'judge' ? 'high' : 'medium' }, native, review.codex, role.codex, codexSettings(selected), settings);
     agents[name] = { ...profile, codex:workerCodex(codex) };
   }
   // Do not let a model key alias the project secret even under a custom name.
@@ -93,5 +108,5 @@ export async function configFor(base, options) {
   }
   const endpoint = process.env.KALUT_MCP_URL || mcp.url || 'https://api.kalut.tech/mcp';
   const token = process.env[projectKey];
-  return { agents, endpoint, token };
+  return { agents, endpoint, token, agentSettings: selections };
 }

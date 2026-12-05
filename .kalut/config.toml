@@ -1,0 +1,31 @@
+# Copy this file to .kalut/config.toml on the reviewed repository's base branch.
+# Keep KALUT_PROJECT_SECRET and provider API keys in the CI secret store.
+harness = "codex"
+
+# Optional overrides for a self-hosted Kalut server and a Responses gateway.
+# [mcp_servers.kalut]
+# url = "https://kalut.example.com/mcp"
+# bearer_token_env_var = "KALUT_PROJECT_SECRET"
+#
+# [codex]
+# model_provider = "company"
+# [codex.model_providers.company]
+# base_url = "https://models.example.com/v1"
+# env_key = "COMPANY_API_KEY"
+# wire_api = "responses"
+
+[agents.reviewer1]
+model = "gpt-5.4-mini"
+effort = "low"
+
+[agents.reviewer2]
+model = "gpt-5.4-mini"
+effort = "medium"
+
+[agents.reviewer3]
+model = "gpt-5.4"
+effort = "high"
+
+[agents.judge]
+model = "gpt-5.4"
+effort = "high"

@@ -25,6 +25,7 @@ const server = createServer(async (req,res) => {
   const send = event => res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
   if (req.url.startsWith('/v1/messages')) {
     assert.equal(req.headers['x-api-key'],'fixture-anthropic');
+    assert.equal(msg.output_config?.effort,'high');
     const tools = msg.tools.map(t => t.name);
     assert.ok(tools.includes('Read') && tools.includes('StructuredOutput'));
     assert.ok(tools.every(t => ['Read','Glob','Grep','StructuredOutput'].includes(t)));
@@ -44,6 +45,8 @@ const server = createServer(async (req,res) => {
   } else {
     assert.equal(req.url,'/v1/responses');
     assert.equal(req.headers.authorization,'Bearer fixture-openai');
+    assert.equal(msg.model,'gpt-5.4-mini');
+    assert.equal(msg.reasoning?.effort,'low');
     assert.equal(++codexTurns,1);
     const id = 'resp_fixture';
     send({type:'response.created',response:{id}});
@@ -70,8 +73,8 @@ try {
     const profile = {
       harness, instructions:'Review this synthetic fixture.', context:{diff:'fixture'},
       schema:{type:'object',properties:{findings:{type:'array',items:{type:'string'}}},required:['findings'],additionalProperties:false},
-      claude:{model:'sonnet'},
-      codex:{model:'fixture',model_provider:'fixture',model_providers:{fixture:{
+      claude:{model:'sonnet',effort:'high'},
+      codex:{model:'gpt-5.4-mini',model_reasoning_effort:'low',model_provider:'fixture',model_providers:{fixture:{
         name:'Fixture',base_url:baseURL + '/v1',env_key:'OPENAI_API_KEY',wire_api:'responses',
       }}},
     };

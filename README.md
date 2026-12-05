@@ -38,19 +38,41 @@ node "$KALUT_RUNNER" --no-comments
 
 The supervisor requires `KALUT_PROJECT_SECRET`. Set `OPENAI_API_KEY` for Codex or `ANTHROPIC_API_KEY` for Claude Code. A single provider can use `MODEL_API_KEY` instead. For mixed reviews set distinct keys for every selected provider. The supervisor refuses ambiguous credentials. Never supply provider secrets in TOML. Use a dedicated runner with trusted Docker access and approved outbound network destinations. Only the selected provider credential enters each worker. Models receive review inputs through the customer's configured provider.
 
-Select `codex` or `claude` as the default with `KALUT_HARNESS` or the top-level `harness` in `.kalut/review.toml`. An explicit per-role choice on the protected base branch takes precedence. For example, this configuration runs three Codex reviewers, a Codex orchestrator and a Claude judge.
+### Configure review roles
+
+Copy [`.kalut/config.toml`](.kalut/config.toml) into the repository being reviewed. Commit it to the protected base branch. The supervisor reads that commit so a pull request cannot change its own review settings. When the file is absent, the supervisor reads the older `.kalut/review.toml`. It never merges the two files.
 
 ```toml
 harness = "codex"
 
-[agents.judge]
-harness = "claude"
+[agents.reviewer1]
+model = "gpt-5.4-mini"
+effort = "low"
 
-[agents.judge.claude]
-model = "sonnet"
+[agents.reviewer2]
+model = "gpt-5.4-mini"
+effort = "medium"
+
+[agents.reviewer3]
+model = "gpt-5.4"
+effort = "high"
+
+[agents.judge]
+model = "gpt-5.4"
+effort = "high"
 ```
 
-The Codex worker accepts model, reasoning effort and the selected Responses provider's base URL and environment key. Custom model key names must end with `_API_KEY`. Credentials in headers, arbitrary hooks, unrelated providers and MCP server configuration are excluded. Claude Code accepts an optional model and exposes read-only inspection tools. For another CLI, add a reviewed adapter with a fixed executable, a minimal environment, isolated settings and schema validation.
+Choose either field independently. Omit `effort` to keep the role’s existing effort. For a Claude judge, set `harness = "claude"`, `model = "sonnet"` and an appropriate effort in `[agents.judge]`. Each model must be available through the chosen provider. The adapter passes effort as Codex `model_reasoning_effort` or Claude Code `--effort`. Check the chosen model’s supported levels before running CI.
+
+The supervisor sends only the explicit role-level `model` and `effort` choices as `agent_settings` alongside merge request metadata. Upgrade Core before enabling these fields. Kalut saves the choices in `execution_plan.agents` for that review. An existing prepared plan retains its saved choices on replay. Use a new attempt key to change them. Roles without these fields keep their local settings. The orchestrator continues to use local provider settings.
+
+The same file accepts the following settings.
+
+- `[mcp_servers.kalut]` supports `url` and `bearer_token_env_var`. Set `KALUT_MCP_URL` to override the URL in CI.
+- Top-level `harness` selects Codex or Claude Code. `KALUT_HARNESS` overrides that default. A role’s `harness` wins over both.
+- `[codex]` and `[codex.model_providers.<id>]` configure the Responses provider, including `base_url` and an `env_key` ending in `_API_KEY`. `[claude]` can set a default model. Keep credentials in CI.
+- Provider-specific role settings such as `[agents.judge.codex]` override provider defaults. Direct role selections override those settings. Explicit Codex `-c` options take precedence for a fresh run.
+- Set `instructions_file` under an agent to use its own prompt file from the protected commit. The runner keeps provider routes, credential names and local prompts out of the preparation arguments.
 
 ### GitHub Actions
 

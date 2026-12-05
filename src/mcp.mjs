@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ensure, ReviewError, release, roles } from './common.mjs';
+import { agentSettings } from './harness.mjs';
 
 // Only these machine codes may enter CI logs. Server messages can contain customer data.
 const reviewErrorCodes = new Set([
@@ -49,13 +50,16 @@ export function frozen(job) {
       plan.execution.judge_required === true && Array.isArray(plan.agents) && plan.agents.length === roles.length &&
       !JSON.stringify(plan).includes(job.correlation_key));
     const prompts = new Map();
+    const settings = {};
     for (const agent of plan.agents) {
       requirePlan(roles.includes(agent?.role) && valid(agent.prompt) && !prompts.has(agent.role));
       prompts.set(agent.role, agent.prompt);
+      const selected = agentSettings(agent.role, agent);
+      if (Object.keys(selected).length) settings[agent.role] = selected;
     }
     const ref = plan.merge_request;
     requirePlan(valid(ref?.provider) && valid(ref.external_id) && valid(ref.commit_sha));
-    return { policy: plan.policy, schema: plan.output_schema, prompts, master: plan.master_prompt,
+    return { policy: plan.policy, schema: plan.output_schema, prompts, settings, master: plan.master_prompt,
       reference: { provider: ref.provider, external_id: ref.external_id, commit_sha: ref.commit_sha } };
   }
   // Old Core jobs only expose the rendered prompt. Its lifecycle section contains a secret.

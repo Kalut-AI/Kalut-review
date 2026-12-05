@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { connect, frozen, receipt, submit } from './mcp.mjs';
 import { workers } from './docker.mjs';
 import { configFor } from './config.mjs';
+import { agentSettings, codexSettings } from './harness.mjs';
 import { event } from './event.mjs';
 import { orchestrate } from './contracts.mjs';
 import { publish } from './publish.mjs';
@@ -14,16 +15,25 @@ export const help = 'Kalut review ' + release + '\nUsage: kalut-review [--codex-
 export function workerProfiles(profiles, bundle) {
   if (!bundle.prompts) return profiles;
   return Object.fromEntries(roles.map(role => {
-    const profile = profiles[role];
+    const profile = { ...profiles[role] };
+    if (bundle.settings?.[role]) {
+      const selected = agentSettings(role, bundle.settings[role], profile.harness);
+      if (profile.harness === 'claude') {
+        profile.claude = { ...profile.claude, ...selected };
+      } else {
+        profile.codex = { ...profile.codex, ...codexSettings(selected) };
+      }
+    }
     const instructions = profile.customInstructions ? profile.instructions : bundle.prompts.get(role);
     return [role, { ...profile, instructions: 'Workflow context for the supervisor:\n' + bundle.master +
       '\n\nExecute only your assigned role. Do not delegate or invoke lifecycle tools. Your assigned role: ' + role + '\n' + instructions }];
   }));
 }
 
-export async function supervise({ mcp, ev, prepared, review, signal, comments }) {
+export async function supervise({ mcp, ev, prepared, review, signal, comments, selections = {} }) {
   await mcp.call('kalut_status');
-  const job = prepared || await mcp.call('prepare_merge_request_review', ev.metadata);
+  const metadata = Object.keys(selections).length ? { ...ev.metadata, agent_settings: selections } : ev.metadata;
+  const job = prepared || await mcp.call('prepare_merge_request_review', metadata);
   const id = job.review_job_id;
   ensure(Number.isSafeInteger(id) && id > 0 && job.correlation_key, 'Invalid prepared Kalut job.');
   let submitted = false;
@@ -47,6 +57,12 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments })
         job.system_prompt.includes('merge_request.provider' + '\x60: \x60' + ev.provider + '\x60'),
         'Prepared job belongs to a different revision or request.', 'context_unavailable');
       bound = true;
+      if (!prepared) {
+        for (const [role, selected] of Object.entries(selections)) {
+          ensure(Object.entries(selected).every(([key, value]) => bundle.settings?.[role]?.[key] === value),
+            'Prepared review does not match the requested settings for ' + role + '.', 'context_unavailable');
+        }
+      }
       result = await review(job, bundle);
       signal.throwIfAborted();
       await submit(mcp, job, result);
@@ -93,7 +109,7 @@ export async function main(argv) {
   try {
     const prepared = values.prepared && JSON.parse(await readFile(values.prepared,'utf8'));
     return await supervise({
-      mcp, ev, prepared, signal:controller.signal, comments:values['no-comments'] ? null : publish,
+      mcp, ev, prepared, selections:settings.agentSettings, signal:controller.signal, comments:values['no-comments'] ? null : publish,
       async review(job, bundle) {
         const diff = (await run('git',['diff','--no-ext-diff','--no-textconv','--no-color',ev.base + '...' + ev.head,'--'],
           { signal:controller.signal,limit:4 * 1024 * 1024 })).text;
