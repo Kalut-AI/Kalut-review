@@ -105,3 +105,12 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --title "Kalut Review $GITHUB_REF_NAME" "${flags[@]}"
+
+  runner_image:
+    needs: publish
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/runner-image.yml

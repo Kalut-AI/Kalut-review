@@ -20,12 +20,25 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Run the pinned action with GitHub's embedded Node.js
+        uses: $/action
+        with:
+          version-only: 'true'
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Run the bundled action without node_modules
+        run: node tests/container-pilot.mjs --action
       - name: Install locked dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify the committed action matches its source and dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          npm run bundle
+          git diff --exit-code -- action/
+          test -z "$(git ls-files --others --exclude-standard -- action/)"
       - name: Run supervisor and adapter tests
         env:
           # Preserve the fixture blobs byte-for-byte on Windows.

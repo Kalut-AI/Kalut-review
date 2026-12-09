@@ -1,6 +1,6 @@
 {
   "name": "kalut-review",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Review GitHub pull requests and GitLab merge requests with Kalut on Linux, macOS and Windows",
   "files": ["bin/", "agents/", "src/", "NOTICE", "examples/"],
   "type": "module",
@@ -20,6 +20,10 @@
   },
   "private": true,
   "scripts": {
+    "bundle": "node scripts/build-action.mjs",
     "test": "node --test \"tests/*.test.mjs\""
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

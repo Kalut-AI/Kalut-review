@@ -1,0 +1,6 @@
+# Rebuild the same action bytes on Linux, macOS and Windows.
+*.mjs text eol=lf
+action/review.mjs linguist-generated=true
+action/THIRD_PARTY_LICENSES.txt text eol=lf linguist-generated=true
+*.yml text eol=lf
+*.sh text eol=lf
