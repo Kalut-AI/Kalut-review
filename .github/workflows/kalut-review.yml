@@ -112,8 +112,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$(/usr/local/bin/kalut --version)" == '0.3.0' ]] || {
-            echo '::error::Use the Kalut Review v0.3.0 runner image with this workflow.'
+          [[ "$(/usr/local/bin/kalut --version)" == '0.4.0' ]] || {
+            echo '::error::Use the Kalut Review v0.4.0 runner image with this workflow.'
             exit 1
           }
       - *checkout

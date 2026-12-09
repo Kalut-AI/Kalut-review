@@ -17,7 +17,15 @@ On GitHub.com, the pinned reusable workflow supports two ways to deliver Kalut. 
 - **Bundled** (default) works on Linux, macOS and Windows. GitHub fetches the action from the same revision as the workflow. Its JavaScript dependencies are included. You need Git and Bash, which are available on GitHub-hosted runners. You can omit `distribution` and keep your existing `runner_label` and `runtime`.
 - **Preinstalled** runs on a dedicated Linux x86-64 or ARM64 runner. Follow the [runner image guide](runner-image/README.md) to verify and preload the image on each host, then use the [preinstalled example](examples/github-preinstalled.yml). A fresh, one-job container runs the CLI already in the image. Each job still fetches the checkout action and your Git history. It uses `runtime: api`. Runner labels route jobs, so restrict access to trusted private repositories and workflows separately.
 
-Upgrading from v0.2.0? Change the commit after `@` to the reviewed v0.3.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
+Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.4.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
+
+### Repository links and code changes
+
+The project controls repository links and code previews in the Kalut dashboard. Both start off. Turning them on leaves published pull request and merge request comments unchanged. Each viewer needs their own repository access for private previews.
+
+Starting with v0.4.0, all three runtimes check the preparation tool's input schema. When supported, the supervisor sends the exact Git merge base as `base_commit_sha` alongside the reviewed `commit_sha`. The target revision still supplies protected settings. Keep enough Git history to resolve the common ancestor. For a fork, the supervisor can also pass a credential-free `source_repository_url` on the same host. The bundled CI examples continue to restrict runs to trusted, same-repository changes.
+
+The supervisor checks a frozen comparison base before starting workers. Git supplies the side and previous path of a changed file. Added files have `old_file: null`, renamed files identify their previous path, and deleted files refer to the base revision. Kalut Core receives structured findings and metadata only. Source text and diffs stay out of Core. Older servers and previously prepared jobs can continue without comparison metadata. Start a new review with the upgraded runner to make an exact comparison available.
 
 ### Command line
 

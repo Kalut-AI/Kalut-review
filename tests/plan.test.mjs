@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -40,9 +41,29 @@ test('structured plans isolate instructions, preserve protected overrides and om
 test('an unsupported, partial or secret-bearing plan fails closed', () => {
   for (const patch of [{ version: 2 }, { execution: {} }, { output_schema: [] }, { policy: '' },
     { agents: plan.agents.slice(1) }, { agents: [...plan.agents.slice(1), plan.agents[1]] },
-    { master_prompt: prepared.correlation_key }, { merge_request: {} }]) {
+    { master_prompt: prepared.correlation_key }, { merge_request: {} }, {base_commit_sha:'main'},
+    {base_commit_sha:'a'.repeat(8)}, {base_commit_sha:null}]) {
     assert.throws(() => frozen({ ...prepared, execution_plan: { ...plan, ...patch } }), /execution plan/);
   }
+});
+
+test('a previously prepared plan never renegotiates metadata or accepts a different merge base', async t => {
+  const cwd = process.cwd(), dir = await mkdtemp(join(tmpdir(),'kalut-frozen-base-'));
+  t.after(async () => { process.chdir(cwd); await rm(dir,{recursive:true,force:true}); });
+  process.chdir(dir);
+  const git = (...args) => execFileSync('git',args,{encoding:'utf8'}).trim();
+  git('init','-q');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','base');
+  const head = git('rev-parse','HEAD');
+  const ev = {base:head,head,id:ref.external_id,provider:ref.provider};
+  const calls = [];
+  const mcp = {preparationFields:assert.fail, async call(name) { calls.push(name); return {}; }};
+  const frozenPlan = {...plan,merge_request:{...ref,commit_sha:head},base_commit_sha:'a'.repeat(40)};
+  for (const status of ['in_progress','completed']) {
+    await assert.rejects(supervise({mcp,ev,prepared:{...prepared,status,execution_plan:frozenPlan},
+      signal:new AbortController().signal,review:assert.fail,comments:assert.fail}), /different comparison base/);
+  }
+  assert.deepEqual(calls,['kalut_status','kalut_status']);
 });
 
 test('supervisor binds structured plan to the CI event before any worker or write', async () => {

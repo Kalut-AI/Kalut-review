@@ -93,8 +93,11 @@ async function completeDecisions(agent, role, stage, input, schema, requiredIds,
     };
   }
 }
-export async function orchestrate({ agent, policy, diff, reference, job, schema }) {
+export async function orchestrate({ agent, policy, diff, locations, reference, job, schema }) {
   const context = { policy, diff };
+  if (locations) {
+    context.location_guidance = 'Report the repository-relative path and line numbers at the reviewed head, including after a rename. For a deleted file use its original path and base line numbers.';
+  }
   const growth = growthFields(schema);
   const findingSchema = object({ ...finding.properties, ...growth.finding });
   const reviewerSchema = object({ findings: list(findingSchema), ...growth.report });
@@ -155,6 +158,9 @@ export async function orchestrate({ agent, policy, diff, reference, job, schema 
     schema_version: job.output_schema_version, review_run_id: job.review_job_id, merge_request: reference,
     summary: { status, risk_level: risk, text: edits.text },
     ...growthReport(verdict),
-    findings: findings.map((finding, index) => ({ ...finding, ...comments.get(drafts[index].id) })),
+    findings: findings.map((finding, index) => ({
+      ...finding, ...comments.get(drafts[index].id),
+      location: { ...finding.location, ...locations?.get(finding.location.file) },
+    })),
   }, 'Kalut result');
 }

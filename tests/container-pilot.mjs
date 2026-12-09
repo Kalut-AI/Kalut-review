@@ -21,7 +21,7 @@ const dir=join(workspace,'change');
 await mkdir(dir);
 const gateway=api ? '127.0.0.1' : execFileSync('docker',['network','inspect','bridge','--format','{{(index .IPAM.Config 0).Gateway}}'],{encoding:'utf8'}).trim();
 const git=(...args)=>execFileSync('git',args,{cwd:dir,encoding:'utf8'}).trim();
-let head, result;
+let head, result, ancestor;
 let groupingCalls = 0;
 const finding = {
   identity:'output value', title:'Output value changed', description:'The consumer expects the original value.',
@@ -42,12 +42,20 @@ const server=createServer(async(req,res)=>{
       const rpc=result=>json({jsonrpc:'2.0',id:msg.id,result});
       if(msg.method==='initialize')return rpc({protocolVersion:msg.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}});
       if(msg.method.startsWith('notifications/')){res.writeHead(202).end();return;}
+      if(msg.method==='tools/list'){
+        if (!msg.params.cursor) return rpc({tools:[],nextCursor:'next'});
+        assert.equal(msg.params.cursor,'next');
+        const properties = structured ? {base_commit_sha:{type:'string'},source_repository_url:{type:'string'}} : {};
+        return rpc({tools:[{name:'prepare_merge_request_review',inputSchema:{type:'object',properties}}]});
+      }
       const {name,arguments:args}=msg.params;tools.push(name);
       let data={};
       assert.ok(!JSON.stringify(args).includes('secret-only-in-diff'));
       if(name==='kalut_status') data={project_id:15,ready_policy_count:1};
       if(name==='prepare_merge_request_review'){
         assert.equal(args.commit_sha,head);
+        assert.equal(args.base_commit_sha,structured ? ancestor : undefined);
+        assert.equal(args.source_repository_url,structured && gitlab ? 'https://gitlab.example/contributor/project' : undefined);
         if (gitlab) {
           assert.equal(args.merge_request_url, 'https://gitlab.example/project/-/merge_requests/1');
           assert.equal(args.idempotency_key,'4:5:6');
@@ -64,16 +72,20 @@ const server=createServer(async(req,res)=>{
         if (structured) {
           data.execution_plan = {
             version:1, master_prompt:'Synthetic workflow instructions', merge_request:values,
+            base_commit_sha:ancestor,
             agents:['reviewer1','reviewer2','reviewer3','orchestrator','judge'].map(role=>({role,prompt:'Assigned to '+role})),
             execution:{parallel_reviewers:true,independent_contexts:true,judge_required:true},
             policy:data.system_prompt.slice(data.system_prompt.indexOf('## Part 2')),
-            output_schema:{type:'object',required:['findings','summary']},
+            output_schema:{type:'object',required:['findings','summary'],
+              $defs:{FindingLocation:{type:'object',properties:{side:{type:'string'},old_file:{type:['string','null']}}}}},
           };
           data.system_prompt = 'Legacy rendering must not be parsed by this pilot.';
         }
       }else if(name==='submit_merge_request_review'){
         assert.equal(args.correlation_key,'private-kalut-correlation');result=args.review_result;
         assert.equal(result.findings[0].policy_id,42);
+        assert.deepEqual(result.findings[0].location,structured ? {...finding.location,side:'head'} : finding.location);
+        assert.equal(result.merge_request.base_commit_sha,undefined);
         data={review_job_id:17,status:'completed',receipt:{kind:'completed',review_job_id:17,receipt_id:'b3f8147b-e9eb-4bb4-9a01-bce94d29c302'}};
       }else if(name==='get_review_status')data={review_job_id:17,status:'in_progress'};
       return rpc({content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data});
@@ -82,6 +94,7 @@ const server=createServer(async(req,res)=>{
       assert.equal(req.headers.authorization,'Bearer fixture-model');
       const prompt=JSON.stringify([msg.instructions,msg.input]);
       assert.ok(!prompt.includes('fixture-project'));
+      assert.ok(!prompt.includes('unrelated-target-change'));
       if (api) {
         assert.equal(msg.tools, undefined);
         assert.equal(msg.store, false);
@@ -130,7 +143,10 @@ try{
   await mkdir(join(dir,'.codex'));await mkdir(join(dir,'.kalut'));
   await writeFile(join(dir,'.codex/config.toml'),'model_provider="fixture"\nmodel="fixture-small"\n[model_providers.fixture]\nname="Fixture"\nbase_url="http://'+gateway+':'+port+'/v1"\nenv_key="MODEL_API_KEY"\nwire_api="responses"\n');
   await writeFile(join(dir,'.kalut/review.toml'),'[agents.judge.codex]\nmodel="fixture-judge"\n');
-  await writeFile(join(dir,'file.txt'),'base\n');git('add','.');git('commit','-qm','base');const base=git('rev-parse','HEAD');
+  await writeFile(join(dir,'file.txt'),'base\n');git('add','.');git('commit','-qm','base');ancestor=git('rev-parse','HEAD');
+  await writeFile(join(dir,'file.txt'),'unrelated-target-change\n');git('commit','-qam','target');
+  const base=git('rev-parse','HEAD');
+  git('checkout','--quiet','--detach',ancestor);
   if (api) {
     await writeFile(join(dir,'.kalut/review.toml'),'runtime = "INVALID_HEAD"');
     await writeFile(join(dir,'.codex/config.toml'),'model_provider = "do-not-use"');
@@ -141,7 +157,8 @@ try{
   const cli=fileURLToPath(new URL('../bin/kalut-review.mjs',import.meta.url));
   const flags=api ? ['review','--runtime','api'] : ['--image',image];
   const mr = { GITHUB_ACTIONS:'false',CI_PIPELINE_SOURCE:'merge_request_event',CI_MERGE_REQUEST_IID:'1',
-    CI_MERGE_REQUEST_TITLE:'Fixture',CI_MERGE_REQUEST_DIFF_BASE_SHA:base,CI_COMMIT_SHA:head,
+    CI_MERGE_REQUEST_TITLE:'Fixture',CI_MERGE_REQUEST_DIFF_BASE_SHA:ancestor,CI_COMMIT_SHA:head,
+    CI_MERGE_REQUEST_SOURCE_PROJECT_URL:'https://gitlab.example/contributor/project',
     CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:'branch',CI_MERGE_REQUEST_TARGET_BRANCH_NAME:'main',
     CI_MERGE_REQUEST_PROJECT_URL:'https://gitlab.example/project',CI_PROJECT_ID:'4',CI_PIPELINE_ID:'5',CI_JOB_ID:'6' };
   const args = action ? [fileURLToPath(new URL('../action/index.mjs', import.meta.url))]
