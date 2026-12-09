@@ -70,7 +70,20 @@ test('init writes a safe example once, verify checks committed policy readiness 
   const ok = await launch('verify');
   assert.equal(ok.code,0,ok.text);
   assert.match(ok.text,/Project 31.*1 ready polic.*api/);
+  const endpoint = env.KALUT_MCP_URL;
+  env.KALUT_MCP_URL = 'http://insecure.example.invalid/mcp';
+  assert.match((await launch('verify')).text,/HTTPS Kalut endpoint/);
+  env.KALUT_MCP_URL = endpoint;
+  const base = git('rev-parse', 'HEAD').toString().trim();
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qam','untrusted');
+  assert.equal((await launch('verify')).code,1);
+  Object.assign(env, {
+    CI_PIPELINE_SOURCE:'merge_request_event', CI_MERGE_REQUEST_IID:'42',
+    CI_MERGE_REQUEST_DIFF_BASE_SHA:base, CI_COMMIT_SHA:git('rev-parse', 'HEAD').toString().trim(),
+    CI_MERGE_REQUEST_PROJECT_URL:'https://gitlab.example/repo',
+  });
+  assert.equal((await launch('verify')).code,0);
   ready = 0;
   assert.equal((await launch('verify')).code,1);
-  assert.deepEqual(calls,['kalut_status','kalut_status']);
+  assert.deepEqual(calls,['kalut_status','kalut_status','kalut_status']);
 });

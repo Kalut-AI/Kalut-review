@@ -116,6 +116,12 @@ export async function configFor(base, options) {
       'Use separate project and model credentials.');
   }
   const endpoint = process.env.KALUT_MCP_URL || mcp.url || 'https://api.kalut.tech/mcp';
+  if (runtime !== 'docker') {
+    const url = typeof endpoint === 'string' && URL.canParse(endpoint) && new URL(endpoint);
+    const loopback = url && url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname);
+    ensure(url && (url.protocol === 'https:' || loopback) && !url.username && !url.password && !url.search && !url.hash,
+      'Use an HTTPS Kalut endpoint without embedded credentials, parameters or fragments.');
+  }
   const token = process.env[projectKey];
   return { runtime, agents, endpoint, token, agentSettings: selections };
 }

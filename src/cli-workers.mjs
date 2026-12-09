@@ -91,13 +91,16 @@ async function invocation(profile, config, home, env, schema) {
 function finalOutput(harness, text) {
   if (harness === 'claude') {
     const result = JSON.parse(text);
-    if (result?.type === 'result' && result.subtype === 'success' && !result.is_error &&
+    if (result?.type === 'result' && result.subtype === 'success' && result.is_error === false &&
+        !result.permission_denials?.length &&
         result.structured_output != null) return JSON.stringify(result.structured_output);
     return;
   }
   // Read bounded JSONL from stdout. Do not follow a CLI-created result symlink.
   const events = text.trim().split('\n').map(line => JSON.parse(line));
   if (events.at(-1)?.type !== 'turn.completed') return;
+  if (events.some(e => ['turn.failed', 'error'].includes(e?.type) ||
+      (e?.type === 'item.started' && !['reasoning', 'agent_message'].includes(e.item?.type)))) return;
   const items = events.filter(e => e.type === 'item.completed').map(e => e.item);
   if (items.some(item => !['reasoning', 'agent_message'].includes(item?.type))) return;
   const messages = items.filter(item => item.type === 'agent_message');
@@ -139,7 +142,7 @@ export async function cliWorkers(agents, signal, { env = process.env, execute = 
       const args = await invocation(profile, config, home, childEnv, schema);
       call.throwIfAborted();
       const result = await execute(binaries.get(harness), args, {
-        env:childEnv, cwd:home, input, signal:call, limit:4 * 1024 * 1024, allowFailure:true,
+        env:childEnv, cwd:home, input, signal:call, killSignal:'SIGKILL', limit:4 * 1024 * 1024, allowFailure:true,
       });
       call.throwIfAborted();
       if (result.code !== 0) throw new RoleFailure(role, executionFailure(result.text));

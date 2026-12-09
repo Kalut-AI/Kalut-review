@@ -54,7 +54,8 @@ async function verify(settings) {
     ensure(Number.isSafeInteger(status.project_id) && status.project_id > 0 &&
       Number.isSafeInteger(status.ready_policy_count) && status.ready_policy_count >= 0,
       'Kalut returned an invalid project status.');
-    console.log(`Project ${status.project_id}: ${status.ready_policy_count} ready policies. Runtime: ${settings.runtime}.`);
+    const count = status.ready_policy_count;
+    console.log(`Project ${status.project_id}: ${count} ready ${count === 1 ? 'policy' : 'policies'}. Runtime: ${settings.runtime}.`);
     ensure(status.ready_policy_count > 0, 'Assign a policy and wait for it to be ready.');
     return 0;
   } finally { await client.close(); }
@@ -148,7 +149,12 @@ export async function main(argv) {
     return 0;
   }
   if (command === 'init') return init(values);
-  if (command === 'verify') return verify(await configFor('HEAD', values));
+  if (command === 'verify') {
+    // A PR may change the endpoint. Never send a credential to its proposed URL.
+    const reviewEvent = ['pull_request', 'pull_request_target'].includes(process.env.GITHUB_EVENT_NAME)
+      || process.env.CI_PIPELINE_SOURCE === 'merge_request_event';
+    return verify(await configFor(reviewEvent ? event().base : 'HEAD', values));
+  }
   if (values.runtime !== undefined) runtimeFor(values, {});
   const ev = event();
   const settings = await configFor(ev.base,values);
