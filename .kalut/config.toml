@@ -1,5 +1,6 @@
 # Copy this file to .kalut/config.toml on the reviewed repository's base branch.
 # Keep KALUT_PROJECT_SECRET and provider API keys in the CI secret store.
+runtime = "api"
 harness = "codex"
 
 # Optional overrides for a self-hosted Kalut server and a Responses gateway.

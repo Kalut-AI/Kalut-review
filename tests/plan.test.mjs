@@ -148,7 +148,7 @@ test('supervisor transmits role selections and catches changed or missing settin
     const result = supervise({mcp,ev,selections,signal:new AbortController().signal,review:async (_,bundle) => {
       started = true;
       assert.deepEqual(bundle.settings,selections);
-      return {merge_request:ref,findings:[],summary:{status:'commented'}};
+      return {review_run_id:prepared.review_job_id,merge_request:ref,findings:[],summary:{status:'commented'}};
     }});
     if (altered) {
       await assert.rejects(result,/requested settings/);

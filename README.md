@@ -1,6 +1,45 @@
-# Run Kalut with your own harness
+# Kalut Review
 
-For daily development, connect a compatible agent directly to Kalut. For required merge checks, the standalone supervisor runs stock headless CLIs in disposable containers. It has no bundled model CLI and no interactive passthrough. For interactive use, the MCP connection is all you need. The runner is optional and is used only in CI.
+Run one governed review per GitHub pull request or GitLab merge request, even when your application builds on several operating systems. Kalut provides project policies and validates the submitted result. Your configured model provider receives the review inputs, including source changes. Never put secrets in committed files.
+
+## Start without Docker
+
+1. Create a project, assign a ready policy and save its one-time credential as `KALUT_PROJECT_SECRET` in CI. Add a separate `OPENAI_API_KEY` for the default provider.
+2. Copy the [GitHub Actions example](examples/github-actions.yml) and replace `REVIEWED_COMMIT_SHA` with the full reviewed release commit. Select one trusted runner using `runner_label`. The workflow installs its own pinned supervisor and Node.js 24. The [GitLab job](examples/gitlab-ci.yml) uses an installed runner on a protected shell executor.
+3. Use a trusted same-repository pull request for the first run. Check the job ID and commit SHA in the log against the Kalut dashboard. Both examples suppress comments and still submit results.
+
+Review changes to workflow definitions before allowing access to secrets. Keep the runner outside the checkout. Never install dependencies from the proposed change in a job with credentials.
+
+### Command line
+
+Download the [release](https://github.com/Kalut-AI/Kalut-review/releases) for your OS and CPU. Verify the asset with `gh attestation verify <file> --repo Kalut-AI/Kalut-review` and compare its SHA-256 with the published `SHA256SUMS`. Install the binary as `kalut` (Windows uses `kalut.exe`) in a trusted directory on PATH. On Linux and macOS, grant execute permission with `chmod +x kalut`. The standalone binary includes Node.js. Git is required.
+
+Alternatively, install the verified release tarball with npm on Node.js 22.15 or newer. The npm commands `kalut` and `kalut-review` run the same supervisor.
+
+```sh
+kalut init
+# Inspect .kalut/config.toml and commit it to the protected target branch.
+# In a trusted checkout of that revision with the CI credential available:
+kalut verify
+# In a GitHub PR or GitLab MR job with full Git history and provider keys:
+kalut review --runtime api --no-comments
+```
+
+`init` creates a starter file and refuses to overwrite an existing one. `verify` reads the committed configuration at HEAD (the base revision inside a PR or MR), calls only `kalut_status` and checks for a ready policy. It does not test model access. For reviews, use the protected base revision for configuration. A proposed change cannot select its own provider or prompt.
+
+### Select a runtime
+
+| Runtime | Required software | Source available to reviewers |
+| --- | --- | --- |
+| `api` | Git and Kalut Review | The Git diff, up to 4 MiB, through tool-free structured requests |
+| `native` | Git, Kalut Review and the selected local CLIs on a disposable, isolated runner | The diff supplied to each CLI in a private working directory |
+| `docker` | Git, Kalut Review and Docker on Linux | Diff and a read-only repository snapshot in isolated containers |
+
+The CLI flag `--runtime` overrides `KALUT_RUNTIME`, which overrides top-level `runtime` in `.kalut/config.toml`. New configurations and the image-free GitHub workflow use `api`. Existing configurations without a runtime keep Docker when invoked directly. The Docker workflow explicitly selects `docker`. The two image-free modes ignore the machine's home Codex configuration. They never fall back to a different runtime on failure.
+
+For API reviews, `harness = "codex"` selects OpenAI Responses or an HTTPS Responses gateway. For Anthropic Messages, use `harness = "claude"`, a full Claude API model ID under `[claude]` and `ANTHROPIC_API_KEY`. Use a model that supports the configured effort and structured outputs. Requests include the role instructions, frozen policy and stage inputs. The API mode sends no tool definitions and grants no directory access. Large or binary changes can require manual inspection.
+
+For native CLI reviews, provision trusted binaries outside the repository. Set `KALUT_CODEX_BIN` or `KALUT_CLAUDE_BIN` to each selected executable's absolute path. Use real `.exe` files on Windows. Set `KALUT_ISOLATED_RUNNER=1` **only** on a dedicated disposable machine with no other workloads or ambient credentials. This variable acknowledges existing isolation. It does not create a sandbox. Each invocation has a fresh home, a limited environment and only its selected model credential. Codex runs read-only and Claude disables ordinary tools. Use API mode on shared machines. Never pass a project credential to a model CLI.
 
 ## Personal access
 
@@ -17,7 +56,7 @@ Suggested project instructions for an interactive agent:
 
 > Call `get_my_context` first. Use `list_my_projects` to match the repository to an authorized project. If there is no unique match, ask which project to use. Check `kalut_status` and `get_project_context` with that project ID. Retrieve relevant policies through `search_policy_knowledge`. Keep all source and diffs local. When asked for coaching, use `get_my_growth_path` for the signed-in person.
 
-## Managed reviews
+## Docker reviews
 
 Install the supervisor from a trusted, pinned copy of this revision. Build the image before accessing the branch under review. The GitHub workflow uses separate checkout directories for those inputs. Run these commands once in a fresh trusted `Kalut-review` checkout on a Linux runner with Node.js 22.15 or newer, Git and Docker.
 
@@ -33,7 +72,7 @@ In the GitHub pull request or GitLab merge request job, check out the reviewed r
 ```sh
 export KALUT_MCP_URL=https://kalut.example.com/mcp
 export KALUT_HARNESS=codex
-node "$KALUT_RUNNER" --no-comments
+node "$KALUT_RUNNER" --runtime docker --no-comments
 ```
 
 The supervisor requires `KALUT_PROJECT_SECRET`. Set `OPENAI_API_KEY` for Codex or `ANTHROPIC_API_KEY` for Claude Code. A single provider can use `MODEL_API_KEY` instead. For mixed reviews set distinct keys for every selected provider. The supervisor refuses ambiguous credentials. Never supply provider secrets in TOML. Use a dedicated runner with trusted Docker access and approved outbound network destinations. Only the selected provider credential enters each worker. Models receive review inputs through the customer's configured provider.
@@ -96,7 +135,7 @@ Define the named provider here or supply it through the runner’s native Codex 
 
 ### GitHub Actions
 
-The reusable workflow assumes the trusted repository will be named `Kalut-AI/Kalut-review`. This source checkout does not create or publish a remote. After publication, replace the placeholder with its reviewed 40-character commit SHA. The supplied reusable workflow requires the GitHub.com job workflow identity and a same-repository pull request. It does not support GitHub Enterprise Server runners without that identity. Run only on trusted branches with approved CI configuration.
+For the Docker workflow, replace the placeholder with the reviewed 40-character commit SHA from this repository. The supplied reusable workflow requires the GitHub.com job workflow identity and a same-repository pull request. It does not support GitHub Enterprise Server runners without that identity. Run only on trusted branches with approved CI configuration.
 
 ```yaml
 name: Kalut review

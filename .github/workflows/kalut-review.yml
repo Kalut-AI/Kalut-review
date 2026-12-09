@@ -1,0 +1,126 @@
+name: Kalut image-free review
+on:
+  workflow_call:
+    inputs:
+      runner_label:
+        description: One trusted Linux, macOS or Windows runner with Git
+        type: string
+        default: ubuntu-24.04
+      runtime:
+        description: Use api for direct requests, or native on a disposable runner with preinstalled CLIs
+        type: string
+        default: api
+      harness:
+        description: Default codex or claude harness, overridden by protected per-role settings
+        type: string
+        default: ''
+      kalut_mcp_url:
+        description: Optional HTTPS endpoint for a self-hosted Kalut server
+        type: string
+        default: ''
+    secrets:
+      KALUT_PROJECT_SECRET:
+        required: true
+      OPENAI_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      MODEL_API_KEY:
+        description: Optional fallback for a single provider
+        required: false
+
+permissions:
+  contents: read
+concurrency:
+  group: kalut-review-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      # The job identity points to the called workflow. github.workflow_sha
+      # points to the caller. Fail closed if the runner lacks job identity.
+      - name: Verify the workflow revision and runtime
+        id: source
+        env:
+          WORKFLOW_JOB: ${{ toJSON(job) }}
+          REVIEW_RUNTIME: ${{ inputs.runtime }}
+          REVIEW_HARNESS: ${{ inputs.harness }}
+          REVIEW_ENDPOINT: ${{ inputs.kalut_mcp_url }}
+        shell: node {0}
+        run: |
+          const { appendFileSync } = require('node:fs');
+          const { workflow_repository, workflow_sha } = JSON.parse(process.env.WORKFLOW_JOB);
+          if (workflow_repository?.toLowerCase() !== 'kalut-ai/kalut-review' || !/^[0-9a-f]{40}$/.test(workflow_sha)) {
+            throw Error('Missing trusted Kalut workflow revision.');
+          }
+          const runtime = process.env.REVIEW_RUNTIME;
+          if (!['api', 'native'].includes(runtime)) throw Error('Select api or native.');
+          if (!['', 'codex', 'claude'].includes(process.env.REVIEW_HARNESS)) throw Error('Select codex or claude.');
+          const url = process.env.REVIEW_ENDPOINT;
+          if (url && (!URL.canParse(url) || new URL(url).protocol !== 'https:')) throw Error('Use an HTTPS Kalut URL.');
+          if (runtime === 'native') {
+            const { KALUT_ISOLATED_RUNNER, KALUT_CODEX_BIN, KALUT_CLAUDE_BIN } = process.env;
+            if (KALUT_ISOLATED_RUNNER !== '1' || !(KALUT_CODEX_BIN || KALUT_CLAUDE_BIN)) {
+              throw Error('Use api or provision an isolated disposable runner with KALUT_ISOLATED_RUNNER=1 and trusted CLI paths in KALUT_CODEX_BIN or KALUT_CLAUDE_BIN.');
+            }
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, 'sha=' + workflow_sha + '\nruntime=' + runtime + '\n');
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: Kalut-AI/Kalut-review
+          ref: ${{ steps.source.outputs.sha }}
+          path: trusted
+          persist-credentials: false
+      - name: Check the installed revision
+        working-directory: trusted
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        shell: node {0}
+        run: |
+          const { execFileSync } = require('node:child_process');
+          const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          if (head !== process.env.SOURCE_SHA) throw Error('Unexpected supervisor revision.');
+      - name: Install locked supervisor dependencies
+        working-directory: trusted
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+      # Fetch full history at the trusted base. Sparse mode during checkout
+      # would defer private blob downloads until after credentials are gone.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: change
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the pull request head and keep only Git objects
+        working-directory: trusted
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: node {0}
+        run: |
+          const { execFileSync } = require('node:child_process');
+          const head = process.env.HEAD_SHA;
+          if (!/^[0-9a-f]{40}$/.test(head)) throw Error('Invalid PR head.');
+          execFileSync('git', ['-C', '../change', 'cat-file', '-e', head + '^{commit}']);
+          // Keep customer executables out of Windows command lookup.
+          execFileSync('git', ['-C', '../change', 'sparse-checkout', 'set', '--no-cone', '--stdin'], { input: '!/*\n' });
+      - name: Review and submit results to Kalut
+        working-directory: change
+        env:
+          KALUT_HARNESS: ${{ inputs.harness }}
+          KALUT_MCP_URL: ${{ inputs.kalut_mcp_url }}
+          KALUT_PROJECT_SECRET: ${{ secrets.KALUT_PROJECT_SECRET }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        run: node ../trusted/bin/kalut-review.mjs --runtime ${{ steps.source.outputs.runtime }} --no-comments

@@ -51,12 +51,21 @@ export function workerCodex(config) {
   return clean;
 }
 
+export function runtimeFor(options, review, env = process.env) {
+  const runtime = options.runtime ?? (env.KALUT_RUNTIME || review.runtime) ?? 'docker';
+  ensure(['api', 'native', 'docker'].includes(runtime), 'Select a runtime: api, native or docker.');
+  ensure(!options.image || runtime === 'docker', '--image requires the docker runtime.');
+  return runtime;
+}
+
 export async function configFor(base, options) {
   const file = await gitText(base, '.kalut/config.toml', true);
   const review = parse(file ?? await gitText(base, '.kalut/review.toml', true) ?? '');
+  const runtime = runtimeFor(options, review);
   const projectConfig = parse(await gitText(base, '.codex/config.toml', true) ?? '');
   const homeFile = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
-  const home = await readFile(homeFile, 'utf8').catch(error => {
+  // Portable jobs never inherit a developer's provider route or MCP endpoint.
+  const home = runtime !== 'docker' ? '' : await readFile(homeFile, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return '';
   });
@@ -107,6 +116,12 @@ export async function configFor(base, options) {
       'Use separate project and model credentials.');
   }
   const endpoint = process.env.KALUT_MCP_URL || mcp.url || 'https://api.kalut.tech/mcp';
+  if (runtime !== 'docker') {
+    const url = typeof endpoint === 'string' && URL.canParse(endpoint) && new URL(endpoint);
+    const loopback = url && url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname);
+    ensure(url && (url.protocol === 'https:' || loopback) && !url.username && !url.password && !url.search && !url.hash,
+      'Use an HTTPS Kalut endpoint without embedded credentials, parameters or fragments.');
+  }
   const token = process.env[projectKey];
-  return { agents, endpoint, token, agentSettings: selections };
+  return { runtime, agents, endpoint, token, agentSettings: selections };
 }
