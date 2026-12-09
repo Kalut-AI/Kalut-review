@@ -117,6 +117,9 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
       await submit(mcp, job, result);
     }
     submitted = true;
+    ensure(result?.review_run_id === id && Array.isArray(result.findings) &&
+      ['approved','commented','changes_requested'].includes(result.summary?.status),
+      'Invalid completed review result.');
     ensure(result.merge_request?.commit_sha === ev.head && result.merge_request.external_id === ev.id &&
       result.merge_request.provider === ev.provider, 'Saved review belongs to a different request.');
     console.log('Confirmed completed Kalut job ' + id + ' for ' + ev.head + ' (' + result.findings.length + ' findings).');

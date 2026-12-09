@@ -190,3 +190,16 @@ test('standalone CLI has no interactive command passthrough or implicit image do
   assert.match(launch([]).stderr,/Expected a GitHub PR or GitLab MR/);
   assert.match(launch(['--runtime','auto']).stderr,/Select a runtime/);
 });
+
+test('completed receipts cannot approve a mismatched or unfinished saved review', async () => {
+  const saved = {review_run_id:11,merge_request:reference,findings:[],summary:{status:'changes_requested'}};
+  const replay = (patch, comments) => supervise({
+    mcp:{async call() {return {...completed,submitted_result:{...saved,...patch}};}},
+    ev, prepared:{...reviewJob,status:'completed'}, signal:new AbortController().signal,
+    review:assert.fail,comments,
+  });
+  for (const patch of [{review_run_id:12},{findings:{}},{summary:{status:'pending'}},{summary:null}]) {
+    await assert.rejects(replay(patch,assert.fail), /Invalid completed review result/);
+  }
+  assert.equal(await replay({}),2);
+});

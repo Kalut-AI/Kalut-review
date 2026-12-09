@@ -142,7 +142,7 @@ export async function cliWorkers(agents, signal, { env = process.env, execute = 
       const args = await invocation(profile, config, home, childEnv, schema);
       call.throwIfAborted();
       const result = await execute(binaries.get(harness), args, {
-        env:childEnv, cwd:home, input, signal:call, killSignal:'SIGKILL', limit:4 * 1024 * 1024, allowFailure:true,
+        env:childEnv, cwd:home, input, signal:call, killTree:true, limit:4 * 1024 * 1024, allowFailure:true,
       });
       call.throwIfAborted();
       if (result.code !== 0) throw new RoleFailure(role, executionFailure(result.text));

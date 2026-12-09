@@ -65,7 +65,7 @@ test('each CLI invocation gets private storage and only its own provider credent
     assert.doesNotMatch(JSON.stringify({config,args,child,input}),/private-project|private-git|untrusted-path/);
     assert.equal(child.NODE_OPTIONS,undefined);
     assert.equal(options.signal.aborted,false);
-    assert.equal(options.killSignal,'SIGKILL');
+    assert.equal(options.killTree,true);
     assert.ok(options.limit <= 4 * 1024 * 1024);
     if (config) {
       assert.equal(child.CODEX_HOME,cwd);
@@ -153,4 +153,28 @@ test('cancellation stops the in-flight process and cleans its private directory'
   await assert.rejects(pending,{name:'AbortError'});
   await workers.clean();
   await assert.rejects(access(dir),{code:'ENOENT'});
+});
+
+test('cancelling a native process also stops children holding its output pipe', { timeout:15000 }, async t => {
+  const { run } = await import('../src/common.mjs');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { setTimeout:wait } = await import('node:timers/promises');
+  const dir = await mkdtemp(join(tmpdir(),'kalut-tree-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const controller = new AbortController();
+  const child = "require('node:fs').writeFileSync('ready',''); setTimeout(() => require('node:fs').writeFileSync('late',''),1200)";
+  const parent = "require('node:child_process').spawn(process.execPath,['-e',process.argv[1]],{stdio:'inherit'})";
+  const task = run(process.execPath,['-e',parent,child],{cwd:dir,killTree:true,signal:controller.signal});
+  const stopped = assert.rejects(task,/interrupted/);
+  try {
+    for (let i=0; i<150; i++) {
+      if (await access(join(dir,'ready')).then(()=>true,()=>false)) break;
+      await wait(40);
+    }
+    await access(join(dir,'ready'));
+  } finally { controller.abort(); }
+  await stopped;
+  await wait(1350);
+  await assert.rejects(access(join(dir,'late')),{code:'ENOENT'});
 });
