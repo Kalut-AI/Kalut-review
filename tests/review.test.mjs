@@ -187,5 +187,6 @@ test('standalone CLI has no interactive command passthrough or implicit image do
   assert.equal(help.status,0);
   assert.match(help.stdout,/KALUT_WORKER_IMAGE/);
   assert.equal(launch(['app']).status,1);
-  assert.match(launch([]).stderr,/immutable headless worker/);
+  assert.match(launch([]).stderr,/Expected a GitHub PR or GitLab MR/);
+  assert.match(launch(['--runtime','auto']).stderr,/Select a runtime/);
 });

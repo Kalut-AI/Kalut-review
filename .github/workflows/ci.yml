@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -23,8 +27,29 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run supervisor and adapter tests
-        run: node --test tests/*.test.mjs
+        env:
+          # Preserve the fixture blobs byte-for-byte on Windows.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        run: node --test "tests/*.test.mjs"
+      - name: Exercise a full image-free review with fixture services
+        run: node tests/container-pilot.mjs --api
+      - name: Smoke test a clean installation of the release archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(npm pack --silent --ignore-scripts)"
+          target="$(mktemp -d)"
+          npm install --prefix "$target" --ignore-scripts --no-audit --no-fund "$PWD/$archive"
+          cd "$target"
+          node_modules/.bin/kalut-review --help
+          for role in reviewer1 reviewer2 reviewer3 orchestrator judge; do
+            test -s "node_modules/kalut-review/agents/$role.md"
+          done
       - name: Exercise isolated workers with fixture services
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail

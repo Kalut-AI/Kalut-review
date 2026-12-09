@@ -77,14 +77,19 @@ jobs:
           [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "KALUT_WORKER_IMAGE=$id" >> "$GITHUB_ENV"
           npm ci --ignore-scripts --omit=dev --no-audit --no-fund
-      # The change is data only. Install and build everything before checking it
-      # out, and run only the supervisor from the separate trusted directory.
+      # Fetch the change as Git objects. Only the protected base is checked out.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           path: change
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify the pull request head
+        working-directory: change
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: git cat-file -e "$HEAD_SHA^{commit}"
       - name: Review the pinned pull request
         working-directory: change
         env:
@@ -99,4 +104,4 @@ jobs:
         run: |
           set -euo pipefail
           export CODEX_HOME="$(mktemp -d)"
-          node "$GITHUB_WORKSPACE/trusted/bin/kalut-review.mjs"
+          node "$GITHUB_WORKSPACE/trusted/bin/kalut-review.mjs" --runtime docker

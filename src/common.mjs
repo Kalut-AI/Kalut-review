@@ -16,12 +16,13 @@ export class ReviewError extends Error {
 export function ensure(ok, message, reason) {
   if (!ok) throw new ReviewError(message, reason);
 }
-export function run(program, args, { input, env, signal, limit = 16 * 1024 * 1024, allowFailure = false } = {}) {
+export function run(program, args, { input, env, signal, cwd, killSignal, limit = 16 * 1024 * 1024, allowFailure = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { env, signal, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(program, args, { env, signal, cwd, killSignal, stdio: ['pipe', 'pipe', 'ignore'] });
     const chunks = [];
     let size = 0;
-    child.on('error', () => reject(new ReviewError(program + ' could not start or was interrupted.')));
+    let interrupted = false;
+    child.on('error', () => { interrupted = true; });
     child.stdin.on('error', () => {});
     child.stdout.on('data', chunk => {
       size += chunk.length;
@@ -29,6 +30,7 @@ export function run(program, args, { input, env, signal, limit = 16 * 1024 * 102
       else child.kill('SIGKILL');
     });
     child.on('close', code => {
+      if (interrupted) return reject(new ReviewError(program + ' could not start or was interrupted.'));
       if (size > limit) return reject(new ReviewError(program + ' exceeded the output size limit.'));
       if (code !== 0 && !allowFailure) return reject(new ReviewError(program + ' exited unsuccessfully.'));
       resolve({ code, text: Buffer.concat(chunks).toString() });

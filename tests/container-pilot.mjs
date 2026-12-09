@@ -1,4 +1,4 @@
-// A real Git checkout, MCP client, Docker workers and pinned Codex executable.
+// A real Git checkout, MCP client, image-free requests or Docker workers.
 // The two HTTP services are synthetic and never use production credentials.
 import { createServer } from 'node:http';
 import { execFileSync, spawn } from 'node:child_process';
@@ -10,10 +10,12 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const image=process.argv[2];
+const api = image === '--api';
+const binary = process.argv[3];
 const structured=process.env.KALUT_LEGACY_RESPONSE!=='1';
 assert.ok(image);
 const dir=await mkdtemp(join(tmpdir(),'kalut-review-pilot-'));
-const gateway=execFileSync('docker',['network','inspect','bridge','--format','{{(index .IPAM.Config 0).Gateway}}'],{encoding:'utf8'}).trim();
+const gateway=api ? '127.0.0.1' : execFileSync('docker',['network','inspect','bridge','--format','{{(index .IPAM.Config 0).Gateway}}'],{encoding:'utf8'}).trim();
 const git=(...args)=>execFileSync('git',args,{cwd:dir,encoding:'utf8'}).trim();
 let head, result;
 let groupingCalls = 0;
@@ -38,6 +40,8 @@ const server=createServer(async(req,res)=>{
       if(msg.method.startsWith('notifications/')){res.writeHead(202).end();return;}
       const {name,arguments:args}=msg.params;tools.push(name);
       let data={};
+      assert.ok(!JSON.stringify(args).includes('secret-only-in-diff'));
+      if(name==='kalut_status') data={project_id:15,ready_policy_count:1};
       if(name==='prepare_merge_request_review'){
         assert.equal(args.commit_sha,head);
         assert.equal(args.owner_git_host,'github.com');
@@ -67,7 +71,13 @@ const server=createServer(async(req,res)=>{
     }
     if(req.url==='/v1/responses'){
       assert.equal(req.headers.authorization,'Bearer fixture-model');
-      const prompt=JSON.stringify(msg.input);
+      const prompt=JSON.stringify([msg.instructions,msg.input]);
+      assert.ok(!prompt.includes('fixture-project'));
+      if (api) {
+        assert.equal(msg.tools, undefined);
+        assert.equal(msg.store, false);
+        if (msg.text.format.schema.properties.findings) assert.ok(prompt.includes('secret-only-in-diff'));
+      }
       assert.ok(!prompt.includes('private-kalut-correlation'));
       if (structured) {
         assert.ok(prompt.includes('Synthetic workflow instructions'));
@@ -93,6 +103,8 @@ const server=createServer(async(req,res)=>{
           description: finding.description, recommendation: finding.recommendation }] };
       }
       const id='resp_'+models.length;
+      if (api) return json({status:'completed',output:[{type:'message',status:'completed',role:'assistant',
+        content:[{type:'output_text',text:JSON.stringify(output)}]}]});
       const events=[{type:'response.created',response:{id}},
         {type:'response.output_item.done',item:{id:'msg_'+models.length,type:'message',role:'assistant',content:[{type:'output_text',text:JSON.stringify(output)}]}},
         {type:'response.completed',response:{id,usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}];
@@ -103,19 +115,25 @@ const server=createServer(async(req,res)=>{
   }catch(error){console.error('Fixture error:',error.message);res.writeHead(500).end();}
 });
 try{
-  server.listen(0,'0.0.0.0');await once(server,'listening');
+  server.listen(0,api ? '127.0.0.1' : '0.0.0.0');await once(server,'listening');
   const port=server.address().port;
   git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
   await mkdir(join(dir,'.codex'));await mkdir(join(dir,'.kalut'));
   await writeFile(join(dir,'.codex/config.toml'),'model_provider="fixture"\nmodel="fixture-small"\n[model_providers.fixture]\nname="Fixture"\nbase_url="http://'+gateway+':'+port+'/v1"\nenv_key="MODEL_API_KEY"\nwire_api="responses"\n');
   await writeFile(join(dir,'.kalut/review.toml'),'[agents.judge.codex]\nmodel="fixture-judge"\n');
   await writeFile(join(dir,'file.txt'),'base\n');git('add','.');git('commit','-qm','base');const base=git('rev-parse','HEAD');
-  await writeFile(join(dir,'file.txt'),'head\n');git('commit','-qam','head');head=git('rev-parse','HEAD');
+  if (api) {
+    await writeFile(join(dir,'.kalut/review.toml'),'runtime = "INVALID_HEAD"');
+    await writeFile(join(dir,'.codex/config.toml'),'model_provider = "do-not-use"');
+  }
+  await writeFile(join(dir,'file.txt'),'secret-only-in-diff\n');git('commit','-qam','head');head=git('rev-parse','HEAD');
   const eventFile=join(dir,'event.json');
   await writeFile(eventFile,JSON.stringify({pull_request:{number:1,title:'Fixture',html_url:'https://github.com/example/repo/pull/1',user:{login:'fixture',id:1234},base:{sha:base,ref:'main'},head:{sha:head,ref:'branch'}}}));
   const cli=fileURLToPath(new URL('../bin/kalut-review.mjs',import.meta.url));
-  const child=spawn(process.execPath,[cli,'--image',image,'--no-comments'],{cwd:dir,stdio:'inherit',env:{
-    ...process.env,CODEX_HOME:dir,GITHUB_ACTIONS:'true',GITHUB_SERVER_URL:'https://github.com',GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:'example/repo',GITHUB_RUN_ID:'1',GITHUB_RUN_ATTEMPT:'1',
+  const flags=api ? ['review','--runtime','api'] : ['--image',image];
+  const child=spawn(binary || process.execPath,[...(binary ? [] : [cli]),...flags,'--no-comments'],{cwd:dir,stdio:'inherit',env:{
+    PATH:process.env.PATH, SystemRoot:process.env.SystemRoot, HOME:dir, USERPROFILE:dir, TEMP:tmpdir(), TMP:tmpdir(),
+    CODEX_HOME:dir,GITHUB_ACTIONS:'true',GITHUB_SERVER_URL:'https://github.com',GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:'example/repo',GITHUB_RUN_ID:'1',GITHUB_RUN_ATTEMPT:'1',
     KALUT_MCP_URL:'http://127.0.0.1:'+port+'/mcp',KALUT_PROJECT_SECRET:'fixture-project',MODEL_API_KEY:'fixture-model'}});
   const [code]=await once(child,'exit');
   console.log('MCP calls:',tools,'Model calls:',models);

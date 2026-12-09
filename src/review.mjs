@@ -1,16 +1,64 @@
 import { runRole } from './role-result.mjs';
 import { parseArgs } from 'node:util';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdir, lstat, writeFile } from 'node:fs/promises';
 import { connect, frozen, receipt, submit } from './mcp.mjs';
 import { workers } from './docker.mjs';
-import { configFor } from './config.mjs';
+import { nativeWorkers as apiWorkers } from './native.mjs';
+import { cliWorkers } from './cli-workers.mjs';
+import { configFor, runtimeFor } from './config.mjs';
 import { agentSettings, codexSettings } from './harness.mjs';
 import { event } from './event.mjs';
 import { orchestrate } from './contracts.mjs';
 import { publish } from './publish.mjs';
 import { ensure, run, release, ReviewError, roles } from './common.mjs';
 
-export const help = 'Kalut review ' + release + '\nUsage: kalut-review [--codex-config FILE] [-c key=value] [--image IMAGE] [--prepared FILE] [--no-comments]\nReview the current GitHub pull_request or GitLab merge_request_event using three isolated reviewers and a policy judge.\nExit 0: confirmed review; 1: operational failure; 2: changes requested.';
+export const help = `Kalut review ${release}
+Usage: kalut-review [review] [--runtime api|native|docker] [--no-comments]
+       kalut-review init [--runtime api|native|docker]
+       kalut-review verify
+       kalut-review --version
+
+Review a GitHub pull_request or GitLab merge_request_event. Run init on the target
+branch, commit .kalut/config.toml, then use verify to check the committed settings.
+api       Direct model requests with the pinned diff. No image or model CLI.
+native    Local CLI processes. Requires an isolated, disposable runner.
+docker    Containerized CLIs. Supply --image or KALUT_WORKER_IMAGE (sha256 ID).
+Options: --codex-config FILE, -c key=value, --prepared FILE, --no-comments
+Exit 0: completed; 1: operational failure; 2: changes requested.`;
+
+async function init(options) {
+  const runtime = runtimeFor(options, {runtime:'api'});
+  await mkdir('.kalut', {recursive:true});
+  ensure((await lstat('.kalut')).isDirectory(), 'Use a regular .kalut directory.');
+  const config = `runtime = "${runtime}"
+harness = "codex"
+
+[mcp_servers.kalut]
+url = "https://api.kalut.tech/mcp"
+bearer_token_env_var = "KALUT_PROJECT_SECRET"
+`;
+  try {
+    await writeFile('.kalut/config.toml', config, {flag:'wx'});
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new ReviewError('Existing .kalut/config.toml left unchanged.');
+    throw error;
+  }
+  console.log('Created .kalut/config.toml. Review and commit it to your protected target branch.');
+  return 0;
+}
+
+async function verify(settings) {
+  const client = await connect(settings.endpoint, settings.token);
+  try {
+    const status = await client.call('kalut_status');
+    ensure(Number.isSafeInteger(status.project_id) && status.project_id > 0 &&
+      Number.isSafeInteger(status.ready_policy_count) && status.ready_policy_count >= 0,
+      'Kalut returned an invalid project status.');
+    console.log(`Project ${status.project_id}: ${status.ready_policy_count} ready policies. Runtime: ${settings.runtime}.`);
+    ensure(status.ready_policy_count > 0, 'Assign a policy and wait for it to be ready.');
+    return 0;
+  } finally { await client.close(); }
+}
 
 export function workerProfiles(profiles, bundle) {
   if (!bundle.prompts) return profiles;
@@ -88,19 +136,27 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
 }
 
 export async function main(argv) {
-  const {values} = parseArgs({ args:argv, options: {
+  const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'review';
+  ensure(['init','verify','review'].includes(command), 'Use init, verify or review. See --help.');
+  const {values} = parseArgs({ args:argv[0] === command ? argv.slice(1) : argv, options: {
+    runtime:{type:'string'}, version:{type:'boolean'},
     help:{type:'boolean',short:'h'}, 'no-comments':{type:'boolean'}, config:{type:'string',multiple:true,short:'c'},
     'codex-config':{type:'string'}, image:{type:'string'}, prepared:{type:'string'},
   }});
-  if (values.help) {
-    console.log(help + '\nSupply the immutable Docker image ID through --image or KALUT_WORKER_IMAGE. Select codex or claude with KALUT_HARNESS.');
+  if (values.help || values.version) {
+    console.log(values.help ? help : release);
     return 0;
   }
-  const image = values.image || process.env.KALUT_WORKER_IMAGE;
-  ensure(/^sha256:[0-9a-f]{64}$/.test(image || ''),
-    'Supply the immutable headless worker image ID with --image or KALUT_WORKER_IMAGE.');
+  if (command === 'init') return init(values);
+  if (command === 'verify') return verify(await configFor('HEAD', values));
+  if (values.runtime !== undefined) runtimeFor(values, {});
   const ev = event();
   const settings = await configFor(ev.base,values);
+  const image = values.image || process.env.KALUT_WORKER_IMAGE;
+  if (settings.runtime === 'docker') {
+    ensure(/^sha256:[0-9a-f]{64}$/.test(image || ''),
+      'Supply the immutable headless worker image ID with --image or KALUT_WORKER_IMAGE.');
+  }
   const mcp = await connect(settings.endpoint,settings.token);
   const controller = new AbortController();
   const cancel = () => controller.abort('cancelled');
@@ -113,7 +169,10 @@ export async function main(argv) {
       async review(job, bundle) {
         const diff = (await run('git',['diff','--no-ext-diff','--no-textconv','--no-color',ev.base + '...' + ev.head,'--'],
           { signal:controller.signal,limit:4 * 1024 * 1024 })).text;
-        const workersApi = await workers(image,ev.head,workerProfiles(settings.agents, bundle),controller.signal);
+        const profiles = workerProfiles(settings.agents, bundle);
+        const workersApi = settings.runtime === 'api' ? await apiWorkers(profiles, controller.signal)
+          : settings.runtime === 'native' ? await cliWorkers(profiles, controller.signal)
+          : await workers(image, ev.head, profiles, controller.signal);
         try {
           const agent = (...args) => runRole(workersApi.agent, controller.signal, args);
           return await orchestrate({ agent, policy:bundle.policy, schema:bundle.schema, diff, reference:ev.reference, job });
