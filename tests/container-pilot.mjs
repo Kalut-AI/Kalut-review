@@ -10,12 +10,15 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const image=process.argv[2];
-const api = image === '--api';
+const action = image === '--action';
+const api = action || image === '--api';
 const binary = process.argv[3];
 const gitlab = process.env.KALUT_FIXTURE_HOST === 'gitlab';
 const structured=process.env.KALUT_LEGACY_RESPONSE!=='1';
 assert.ok(image);
-const dir=await mkdtemp(join(tmpdir(),'kalut-review-pilot-'));
+const workspace=await mkdtemp(join(tmpdir(),'kalut-review-pilot-'));
+const dir=join(workspace,'change');
+await mkdir(dir);
 const gateway=api ? '127.0.0.1' : execFileSync('docker',['network','inspect','bridge','--format','{{(index .IPAM.Config 0).Gateway}}'],{encoding:'utf8'}).trim();
 const git=(...args)=>execFileSync('git',args,{cwd:dir,encoding:'utf8'}).trim();
 let head, result;
@@ -141,7 +144,10 @@ try{
     CI_MERGE_REQUEST_TITLE:'Fixture',CI_MERGE_REQUEST_DIFF_BASE_SHA:base,CI_COMMIT_SHA:head,
     CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:'branch',CI_MERGE_REQUEST_TARGET_BRANCH_NAME:'main',
     CI_MERGE_REQUEST_PROJECT_URL:'https://gitlab.example/project',CI_PROJECT_ID:'4',CI_PIPELINE_ID:'5',CI_JOB_ID:'6' };
-  const child=spawn(binary || process.execPath,[...(binary ? [] : [cli]),...flags,'--no-comments'],{cwd:dir,stdio:'inherit',env:{
+  const args = action ? [fileURLToPath(new URL('../action/index.mjs', import.meta.url))]
+    : [...(binary ? [] : [cli]), ...flags, '--no-comments'];
+  const child=spawn(binary || process.execPath,args,{cwd:action ? workspace : dir,stdio:'inherit',env:{
+    ...(action ? { GITHUB_WORKSPACE:workspace, KALUT_RUNTIME:'api' } : {}),
     PATH:process.env.PATH, SystemRoot:process.env.SystemRoot, HOME:dir, USERPROFILE:dir, TEMP:tmpdir(), TMP:tmpdir(),
     CODEX_HOME:dir,GITHUB_ACTIONS:'true',GITHUB_SERVER_URL:'https://github.com',GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:'example/repo',GITHUB_RUN_ID:'1',GITHUB_RUN_ATTEMPT:'1',
     ...(gitlab ? mr : {}),
@@ -152,4 +158,4 @@ try{
   assert.equal(result.findings.length,1);assert.match(result.findings[0].id,/^KX-[a-f0-9]{20}$/);
   assert.equal(groupingCalls,2);assert.equal(models.filter(m=>m==='fixture-judge').length,1);assert.equal(models.length,7);
   assert.equal(tools.filter(t=>t==='submit_merge_request_review').length,1);
-}finally{server.closeAllConnections();server.close();await rm(dir,{recursive:true,force:true});}
+}finally{server.closeAllConnections();server.close();await rm(workspace,{recursive:true,force:true});}

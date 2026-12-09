@@ -15,6 +15,7 @@ jobs:
     with:
       # Run one review per PR. The build and test jobs can use other OSes.
       runner_label: ubuntu-24.04 # or macos-latest or windows-latest
+      distribution: bundled
       runtime: api
     secrets:
       KALUT_PROJECT_SECRET: ${{ secrets.KALUT_PROJECT_SECRET }}

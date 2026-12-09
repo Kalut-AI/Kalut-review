@@ -1,0 +1,22 @@
+# Alternative for a private repository with isolated, one-job Kalut runners.
+# Use this instead of the hosted workflow. See runner-image/README.md.
+# Replace REVIEWED_COMMIT_SHA with the full 40-character Kalut-review release
+# commit. Restrict access to CI secrets to trusted workflow authors.
+name: Kalut review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    uses: Kalut-AI/Kalut-review/.github/workflows/kalut-review.yml@REVIEWED_COMMIT_SHA
+    with:
+      runner_label: kalut-review
+      distribution: preinstalled
+      runtime: api
+    secrets:
+      KALUT_PROJECT_SECRET: ${{ secrets.KALUT_PROJECT_SECRET }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

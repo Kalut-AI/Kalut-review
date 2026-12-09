@@ -5,10 +5,19 @@ Run one governed review per GitHub pull request or GitLab merge request, even wh
 ## Start without Docker
 
 1. Create a project, assign a ready policy and save its one-time credential as `KALUT_PROJECT_SECRET` in CI. Add a separate `OPENAI_API_KEY` for the default provider.
-2. Copy the [GitHub Actions example](examples/github-actions.yml) and replace `REVIEWED_COMMIT_SHA` with the full reviewed release commit. Select one trusted runner using `runner_label`. The workflow installs its own pinned supervisor and Node.js 24. The [GitLab job](examples/gitlab-ci.yml) uses an installed runner on a protected shell executor.
+2. Copy the [GitHub Actions example](examples/github-actions.yml) and replace `REVIEWED_COMMIT_SHA` with the full reviewed release commit. Select one trusted runner using `runner_label`. GitHub runs the bundled action with its embedded Node.js 24. No Kalut dependency installation is needed. The [GitLab job](examples/gitlab-ci.yml) uses an installed runner on a protected shell executor.
 3. Use a trusted same-repository pull request for the first run. Check the job ID and commit SHA in the log against the Kalut dashboard. Both examples suppress comments and still submit results.
 
 Review changes to workflow definitions before allowing access to secrets. Keep the runner outside the checkout. Never install dependencies from the proposed change in a job with credentials.
+
+### Choose how GitHub runs Kalut
+
+On GitHub.com, the pinned reusable workflow supports two ways to deliver Kalut. Pick one job per pull request. Each job checks out your repository, reads settings from the target commit and sends the diff to your selected provider.
+
+- **Bundled** (default) works on Linux, macOS and Windows. GitHub fetches the action from the same revision as the workflow. Its JavaScript dependencies are included. You need Git and Bash, which are available on GitHub-hosted runners. You can omit `distribution` and keep your existing `runner_label` and `runtime`.
+- **Preinstalled** runs on a dedicated Linux x86-64 or ARM64 runner. Follow the [runner image guide](runner-image/README.md) to verify and preload the image on each host, then use the [preinstalled example](examples/github-preinstalled.yml). A fresh, one-job container runs the CLI already in the image. Each job still fetches the checkout action and your Git history. It uses `runtime: api`. Runner labels route jobs, so restrict access to trusted private repositories and workflows separately.
+
+Upgrading from v0.2.0? Change the commit after `@` to the reviewed v0.3.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
 
 ### Command line
 
@@ -162,3 +171,7 @@ Core returns a versioned execution plan linked to the prepared merge request and
 Use `--no-comments` during the pilot. It still submits one structured review to Kalut. Exit codes are 0 for completion, 2 for requested changes and 1 for operational failure. Before making this a required check, pilot it on an approved repository and verify evidence quality, retries and comment updates. The runner recognizes existing comment fingerprints to avoid duplicate posts. Move any previous role settings and referenced prompt files to `.kalut/` on the protected branch and update their paths.
 
 Run `npm test` after installing the development dependencies. With both stock CLIs on PATH, run `node tests/headless-pilot.mjs` for local synthetic provider probes. With the standalone supervisor installed and the Docker image built, run `node tests/container-pilot.mjs "$KALUT_WORKER_IMAGE"` on a dedicated Linux test runner. The Docker pilot uses a local fixture gateway and synthetic credentials.
+
+### Rebuild the GitHub Action
+
+After changing the CLI or its dependencies, run `npm ci --ignore-scripts` followed by `npm run bundle` from the repository root. Commit the regenerated `action/review.mjs` and license notices. CI checks that a clean build produces identical files and runs `node tests/container-pilot.mjs --action` before installing any dependencies.

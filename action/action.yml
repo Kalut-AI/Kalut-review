@@ -1,0 +1,10 @@
+name: Kalut Review
+description: Review a prepared pull request with the bundled Kalut supervisor and report the result to Kalut.
+inputs:
+  version-only:
+    description: Print the bundled Kalut version and exit without starting a review.
+    required: false
+    default: 'false'
+runs:
+  using: node24
+  main: index.mjs
