@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.source="https://github.com/Kalut-AI/Kalut-review"
       org.opencontainers.image.description="Ephemeral GitHub Actions runner with Kalut Review"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git tar gzip \
+        ca-certificates curl git tar gzip libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --no-log-init --uid 1001 --shell /bin/bash runner
 WORKDIR /home/runner/actions-runner
