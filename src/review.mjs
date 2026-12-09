@@ -7,10 +7,10 @@ import { nativeWorkers as apiWorkers } from './native.mjs';
 import { cliWorkers } from './cli-workers.mjs';
 import { configFor, runtimeFor } from './config.mjs';
 import { agentSettings, codexSettings } from './harness.mjs';
-import { event } from './event.mjs';
+import { changedLocations, comparisonBase, event, pinnedDiff } from './event.mjs';
 import { orchestrate } from './contracts.mjs';
 import { publish } from './publish.mjs';
-import { ensure, run, release, ReviewError, roles } from './common.mjs';
+import { ensure, release, ReviewError, roles } from './common.mjs';
 
 export const help = `Kalut review ${release}
 Usage: kalut-review [review] [--runtime api|native|docker] [--no-comments]
@@ -81,7 +81,15 @@ export function workerProfiles(profiles, bundle) {
 
 export async function supervise({ mcp, ev, prepared, review, signal, comments, selections = {} }) {
   await mcp.call('kalut_status');
-  const metadata = Object.keys(selections).length ? { ...ev.metadata, agent_settings: selections } : ev.metadata;
+  const metadata = { ...ev.metadata };
+  if (Object.keys(selections).length) metadata.agent_settings = selections;
+  if (!prepared) {
+    const fields = await mcp.preparationFields?.(signal) ?? {};
+    if (Object.hasOwn(fields, 'base_commit_sha')) metadata.base_commit_sha = await comparisonBase(ev, signal);
+    if (ev.sourceRepository && Object.hasOwn(fields, 'source_repository_url')) {
+      metadata.source_repository_url = ev.sourceRepository;
+    }
+  }
   const job = prepared || await mcp.call('prepare_merge_request_review', metadata);
   const id = job.review_job_id;
   ensure(Number.isSafeInteger(id) && id > 0 && job.correlation_key, 'Invalid prepared Kalut job.');
@@ -90,6 +98,11 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
   const status = () => mcp.call('get_review_status', { review_run_id: id });
   let result;
   try {
+    if (Object.hasOwn(job.execution_plan ?? {}, 'base_commit_sha')) {
+      const actual = metadata.base_commit_sha ?? await comparisonBase(ev, signal);
+      ensure(job.execution_plan.base_commit_sha === actual,
+        'Prepared job belongs to a different comparison base.', 'context_unavailable');
+    }
     if (job.status === 'completed') {
       const saved = await status();
       ensure(receipt(saved,id) && saved.submitted_result, 'Saved review has no matching completed receipt.');
@@ -176,15 +189,18 @@ export async function main(argv) {
     return await supervise({
       mcp, ev, prepared, selections:settings.agentSettings, signal:controller.signal, comments:values['no-comments'] ? null : publish,
       async review(job, bundle) {
-        const diff = (await run('git',['diff','--no-ext-diff','--no-textconv','--no-color',ev.base + '...' + ev.head,'--'],
-          { signal:controller.signal,limit:4 * 1024 * 1024 })).text;
+        const base = bundle.base ?? await comparisonBase(ev, controller.signal);
+        const diff = await pinnedDiff(base, ev.head, controller.signal);
+        const fields = bundle.schema.$defs?.FindingLocation?.properties;
+        const locations = bundle.base && fields?.side && fields.old_file
+          ? await changedLocations(base, ev.head, controller.signal) : undefined;
         const profiles = workerProfiles(settings.agents, bundle);
         const workersApi = settings.runtime === 'api' ? await apiWorkers(profiles, controller.signal)
           : settings.runtime === 'native' ? await cliWorkers(profiles, controller.signal)
           : await workers(image, ev.head, profiles, controller.signal);
         try {
           const agent = (...args) => runRole(workersApi.agent, controller.signal, args);
-          return await orchestrate({ agent, policy:bundle.policy, schema:bundle.schema, diff, reference:ev.reference, job });
+          return await orchestrate({ agent, policy:bundle.policy, schema:bundle.schema, diff, locations, reference:ev.reference, job });
         } finally { await workersApi.clean(); }
       },
     });

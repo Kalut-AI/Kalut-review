@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ErrorCode, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ensure, ReviewError, release, roles } from './common.mjs';
 import { agentSettings } from './harness.mjs';
 
@@ -22,6 +23,26 @@ export async function connect(url, token) {
   });
   await client.connect(transport);
   return {
+    async preparationFields(signal) {
+      // Inspect the input contract without changing how the SDK handles
+      // legacy text-only replies on subsequent tool calls.
+      let cursor;
+      for (let page = 0; page < 8; page++) {
+        let result;
+        try {
+          result = await client.request({ method: 'tools/list', params: { cursor } },
+            ListToolsResultSchema, { timeout: 30000, signal });
+        } catch (error) {
+          if (error.code === ErrorCode.MethodNotFound) return {};
+          throw error;
+        }
+        const tool = result.tools.find(item => item.name === 'prepare_merge_request_review');
+        if (tool) return tool.inputSchema.properties ?? {};
+        if (!result.nextCursor) return {};
+        cursor = result.nextCursor;
+      }
+      return {};
+    },
     async call(name, args = {}) {
       const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 30000 });
       let data = response.structuredContent;
@@ -59,7 +80,11 @@ export function frozen(job) {
     }
     const ref = plan.merge_request;
     requirePlan(valid(ref?.provider) && valid(ref.external_id) && valid(ref.commit_sha));
+    if (Object.hasOwn(plan, 'base_commit_sha')) {
+      requirePlan(typeof plan.base_commit_sha === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(plan.base_commit_sha));
+    }
     return { policy: plan.policy, schema: plan.output_schema, prompts, settings, master: plan.master_prompt,
+      base: plan.base_commit_sha,
       reference: { provider: ref.provider, external_id: ref.external_id, commit_sha: ref.commit_sha } };
   }
   // Old Core jobs only expose the rendered prompt. Its lifecycle section contains a secret.

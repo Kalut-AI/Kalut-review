@@ -20163,6 +20163,27 @@ async function connect(url2, token) {
   });
   await client.connect(transport);
   return {
+    async preparationFields(signal) {
+      let cursor;
+      for (let page = 0; page < 8; page++) {
+        let result;
+        try {
+          result = await client.request(
+            { method: "tools/list", params: { cursor } },
+            ListToolsResultSchema,
+            { timeout: 3e4, signal }
+          );
+        } catch (error2) {
+          if (error2.code === ErrorCode.MethodNotFound) return {};
+          throw error2;
+        }
+        const tool = result.tools.find((item) => item.name === "prepare_merge_request_review");
+        if (tool) return tool.inputSchema.properties ?? {};
+        if (!result.nextCursor) return {};
+        cursor = result.nextCursor;
+      }
+      return {};
+    },
     async call(name, args = {}) {
       const response = await client.callTool({ name, arguments: args }, void 0, { timeout: 3e4 });
       let data = response.structuredContent;
@@ -20196,12 +20217,16 @@ function frozen(job) {
     }
     const ref = plan.merge_request;
     requirePlan(valid(ref?.provider) && valid(ref.external_id) && valid(ref.commit_sha));
+    if (Object.hasOwn(plan, "base_commit_sha")) {
+      requirePlan(typeof plan.base_commit_sha === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(plan.base_commit_sha));
+    }
     return {
       policy: plan.policy,
       schema: plan.output_schema,
       prompts,
       settings,
       master: plan.master_prompt,
+      base: plan.base_commit_sha,
       reference: { provider: ref.provider, external_id: ref.external_id, commit_sha: ref.commit_sha }
     };
   }
@@ -20509,8 +20534,18 @@ import { join as join3 } from "node:path";
 // src/event.mjs
 import { readFileSync as readFileSync2 } from "node:fs";
 var sha = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+function forkRepository(candidate, request, provider) {
+  if (typeof candidate !== "string" || !candidate || candidate.length > 2048) return;
+  const repo = URL.parse(candidate);
+  const change = URL.parse(request);
+  if (!repo || !change || repo.protocol !== "https:" || repo.origin !== change.origin || repo.origin + repo.pathname !== candidate || !/^[A-Za-z0-9.-]+$/.test(repo.hostname) || !/^\/[\w.-]+(?:\/[\w.-]+)+$/.test(repo.pathname)) return;
+  const parts = repo.pathname.slice(1).split("/");
+  if (provider === "github" && parts.length !== 2) return;
+  const target = change.pathname.split(provider === "github" ? "/pull/" : "/-/merge_requests/")[0];
+  if (repo.pathname.toLowerCase() !== target.toLowerCase()) return repo.href;
+}
 function event(env = process.env) {
-  let base, head, provider, id, title, url2, source, target, key, author;
+  let base, head, provider, id, title, url2, source, target, key, author, repository;
   const owner = {};
   if (env.GITHUB_ACTIONS === "true") {
     const pr = JSON.parse(readFileSync2(env.GITHUB_EVENT_PATH)).pull_request;
@@ -20520,6 +20555,7 @@ function event(env = process.env) {
     head = pr.head.sha;
     source = pr.head.ref;
     target = pr.base.ref;
+    repository = pr.head.repo?.html_url;
     author = pr.user.login;
     provider = "github";
     if (Number.isSafeInteger(pr.user.id) && pr.user.id > 0) {
@@ -20541,6 +20577,7 @@ function event(env = process.env) {
     source = env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME;
     target = env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME;
     url2 = env.CI_MERGE_REQUEST_PROJECT_URL + "/-/merge_requests/" + id;
+    repository = env.CI_MERGE_REQUEST_SOURCE_PROJECT_URL;
     provider = "gitlab";
     key = env.CI_PROJECT_ID + ":" + env.CI_PIPELINE_ID + ":" + env.CI_JOB_ID;
   }
@@ -20553,6 +20590,7 @@ function event(env = process.env) {
     head,
     provider,
     id: String(id),
+    sourceRepository: forkRepository(repository, url2, provider),
     reference: { provider, external_id: String(id), commit_sha: head },
     metadata: {
       merge_request_id: String(id),
@@ -20566,6 +20604,39 @@ function event(env = process.env) {
       idempotency_key: key
     }
   };
+}
+async function comparisonBase(ev, signal) {
+  const { text: text2 } = await run("git", ["merge-base", ev.base, ev.head], { signal, limit: 128 });
+  const base = text2.trim();
+  ensure(sha.test(base), "Invalid Git comparison base.", "context_unavailable");
+  return base;
+}
+var diffOptions = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"];
+async function pinnedDiff(base, head, signal) {
+  const { text: text2 } = await run("git", [...diffOptions, base, head, "--"], { signal, limit: 4 * 1024 * 1024 });
+  return text2;
+}
+async function changedLocations(base, head, signal) {
+  const { text: text2 } = await run(
+    "git",
+    [...diffOptions, "--name-status", "-z", base, head, "--"],
+    { signal, limit: 4 * 1024 * 1024 }
+  );
+  const records = text2.split("\0");
+  const locations = /* @__PURE__ */ new Map();
+  for (let i = 0; i < records.length - 1; ) {
+    const status = records[i++];
+    const file = records[i++];
+    const next = status.startsWith("R") ? records[i++] : void 0;
+    if (!file || file.includes("\uFFFD") || file.length > 1024 || next?.includes("\uFFFD")) continue;
+    if (next) {
+      locations.set(next, { side: "head", old_file: file });
+      locations.set(file, { side: "base", old_file: file });
+    } else if (status === "D") locations.set(file, { side: "base" });
+    else if (status === "A") locations.set(file, { side: "head", old_file: null });
+    else if (status === "M") locations.set(file, { side: "head" });
+  }
+  return locations;
 }
 async function gitText(commit, path, optional2 = false) {
   ensure(
@@ -21142,8 +21213,11 @@ async function completeDecisions(agent, role, stage, input, schema, requiredIds,
     };
   }
 }
-async function orchestrate({ agent, policy, diff, reference, job, schema }) {
+async function orchestrate({ agent, policy, diff, locations, reference, job, schema }) {
   const context = { policy, diff };
+  if (locations) {
+    context.location_guidance = "Report the repository-relative path and line numbers at the reviewed head, including after a rename. For a deleted file use its original path and base line numbers.";
+  }
   const growth = growthFields(schema);
   const findingSchema = object4({ ...finding.properties, ...growth.finding });
   const reviewerSchema = object4({ findings: list2(findingSchema), ...growth.report });
@@ -21206,7 +21280,11 @@ async function orchestrate({ agent, policy, diff, reference, job, schema }) {
     merge_request: reference,
     summary: { status, risk_level: risk, text: edits.text },
     ...growthReport(verdict),
-    findings: findings.map((finding2, index) => ({ ...finding2, ...comments.get(drafts[index].id) }))
+    findings: findings.map((finding2, index) => ({
+      ...finding2,
+      ...comments.get(drafts[index].id),
+      location: { ...finding2.location, ...locations?.get(finding2.location.file) }
+    }))
   }, "Kalut result");
 }
 
@@ -21336,7 +21414,15 @@ function workerProfiles(profiles, bundle) {
 }
 async function supervise({ mcp, ev, prepared, review, signal, comments, selections = {} }) {
   await mcp.call("kalut_status");
-  const metadata = Object.keys(selections).length ? { ...ev.metadata, agent_settings: selections } : ev.metadata;
+  const metadata = { ...ev.metadata };
+  if (Object.keys(selections).length) metadata.agent_settings = selections;
+  if (!prepared) {
+    const fields = await mcp.preparationFields?.(signal) ?? {};
+    if (Object.hasOwn(fields, "base_commit_sha")) metadata.base_commit_sha = await comparisonBase(ev, signal);
+    if (ev.sourceRepository && Object.hasOwn(fields, "source_repository_url")) {
+      metadata.source_repository_url = ev.sourceRepository;
+    }
+  }
   const job = prepared || await mcp.call("prepare_merge_request_review", metadata);
   const id = job.review_job_id;
   ensure(Number.isSafeInteger(id) && id > 0 && job.correlation_key, "Invalid prepared Kalut job.");
@@ -21345,6 +21431,14 @@ async function supervise({ mcp, ev, prepared, review, signal, comments, selectio
   const status = () => mcp.call("get_review_status", { review_run_id: id });
   let result;
   try {
+    if (Object.hasOwn(job.execution_plan ?? {}, "base_commit_sha")) {
+      const actual = metadata.base_commit_sha ?? await comparisonBase(ev, signal);
+      ensure(
+        job.execution_plan.base_commit_sha === actual,
+        "Prepared job belongs to a different comparison base.",
+        "context_unavailable"
+      );
+    }
     if (job.status === "completed") {
       const saved = await status();
       ensure(receipt(saved, id) && saved.submitted_result, "Saved review has no matching completed receipt.");
@@ -21441,16 +21535,15 @@ async function main(argv) {
       signal: controller.signal,
       comments: values["no-comments"] ? null : publish,
       async review(job, bundle) {
-        const diff = (await run(
-          "git",
-          ["diff", "--no-ext-diff", "--no-textconv", "--no-color", ev.base + "..." + ev.head, "--"],
-          { signal: controller.signal, limit: 4 * 1024 * 1024 }
-        )).text;
+        const base = bundle.base ?? await comparisonBase(ev, controller.signal);
+        const diff = await pinnedDiff(base, ev.head, controller.signal);
+        const fields = bundle.schema.$defs?.FindingLocation?.properties;
+        const locations = bundle.base && fields?.side && fields.old_file ? await changedLocations(base, ev.head, controller.signal) : void 0;
         const profiles = workerProfiles(settings.agents, bundle);
         const workersApi = settings.runtime === "api" ? await nativeWorkers(profiles, controller.signal) : settings.runtime === "native" ? await cliWorkers(profiles, controller.signal) : await workers(image, ev.head, profiles, controller.signal);
         try {
           const agent = (...args) => runRole(workersApi.agent, controller.signal, args);
-          return await orchestrate({ agent, policy: bundle.policy, schema: bundle.schema, diff, reference: ev.reference, job });
+          return await orchestrate({ agent, policy: bundle.policy, schema: bundle.schema, diff, locations, reference: ev.reference, job });
         } finally {
           await workersApi.clean();
         }

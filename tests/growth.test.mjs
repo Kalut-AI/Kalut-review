@@ -35,10 +35,12 @@ const issue = {
   practice: 'Filter records by state before counting.',
 };
 
-function review({ clean = false, mutate = () => {}, schema = contract, policy = 'Review behavior.' } = {}) {
+function review({ clean = false, mutate = () => {}, schema = contract, policy = 'Review behavior.', locations } = {}) {
   const agent = async (name, input, output) => {
     if (name.startsWith('reviewer')) {
       assert.ok(output.properties.findings.items.properties.root_cause);
+      assert.deepEqual(Object.keys(output.properties.findings.items.properties.location.properties),
+        ['file','start_line','end_line']);
       const finding = structuredClone(issue);
       if (name === 'reviewer2') finding.evidence = ['A mixed list yields two pending items instead of one.'];
       return { findings: clean ? [] : [finding], coverage, positive_observations: clean ? [] : [positive] };
@@ -61,8 +63,19 @@ function review({ clean = false, mutate = () => {}, schema = contract, policy = 
       comments: input.findings.map(({ id, description, recommendation }) =>
         ({ id, title: 'Check pending count', description, recommendation })) };
   };
-  return orchestrate({ agent, policy, diff: 'synthetic', reference, job, schema });
+  return orchestrate({ agent, policy, diff: 'synthetic', reference, job, schema, locations });
 }
+
+test('only the supervisor annotates exact Git locations, preserving stable IDs and original evidence', async () => {
+  const original = await review();
+  for (const metadata of [{side:'head',old_file:null},{side:'base'},{side:'head',old_file:'previous.js'}]) {
+    const result = await review({locations:new Map([['summary.js',metadata]])});
+    const expected = structuredClone(original);
+    Object.assign(expected.findings[0].location,metadata);
+    assert.deepEqual(result,expected);
+  }
+  assert.deepEqual(await review({locations:new Map([['other/summary.js',{side:'base'}]])}),original);
+});
 
 test('frozen rule binding preserves evidence and growth metadata', async () => {
   const rule = 'KALUT-42-0123456789ABCDEF';
