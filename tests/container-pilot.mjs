@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 const image=process.argv[2];
 const api = image === '--api';
 const binary = process.argv[3];
+const gitlab = process.env.KALUT_FIXTURE_HOST === 'gitlab';
 const structured=process.env.KALUT_LEGACY_RESPONSE!=='1';
 assert.ok(image);
 const dir=await mkdtemp(join(tmpdir(),'kalut-review-pilot-'));
@@ -44,10 +45,15 @@ const server=createServer(async(req,res)=>{
       if(name==='kalut_status') data={project_id:15,ready_policy_count:1};
       if(name==='prepare_merge_request_review'){
         assert.equal(args.commit_sha,head);
-        assert.equal(args.owner_git_host,'github.com');
-        assert.equal(args.owner_git_id,1234);
+        if (gitlab) {
+          assert.equal(args.merge_request_url, 'https://gitlab.example/project/-/merge_requests/1');
+          assert.equal(args.idempotency_key,'4:5:6');
+        } else {
+          assert.equal(args.owner_git_host,'github.com');
+          assert.equal(args.owner_git_id,1234);
+        }
         const q=String.fromCharCode(96);
-        const values={provider:'github',external_id:'1',commit_sha:head};
+        const values={provider:gitlab ? 'gitlab' : 'github',external_id:'1',commit_sha:head};
         data={review_job_id:17,status:'in_progress',correlation_key:'private-kalut-correlation',output_schema_version:'1.0',
           system_prompt:Object.entries(values).map(([k,v])=>q+'merge_request.'+k+q+': '+q+v+q).join('\n')+
             '\nRequired JSON Schema:\n'+q.repeat(3)+'json\n{"type":"object","required":["findings","summary"]}\n'+q.repeat(3)+
@@ -131,9 +137,14 @@ try{
   await writeFile(eventFile,JSON.stringify({pull_request:{number:1,title:'Fixture',html_url:'https://github.com/example/repo/pull/1',user:{login:'fixture',id:1234},base:{sha:base,ref:'main'},head:{sha:head,ref:'branch'}}}));
   const cli=fileURLToPath(new URL('../bin/kalut-review.mjs',import.meta.url));
   const flags=api ? ['review','--runtime','api'] : ['--image',image];
+  const mr = { GITHUB_ACTIONS:'false',CI_PIPELINE_SOURCE:'merge_request_event',CI_MERGE_REQUEST_IID:'1',
+    CI_MERGE_REQUEST_TITLE:'Fixture',CI_MERGE_REQUEST_DIFF_BASE_SHA:base,CI_COMMIT_SHA:head,
+    CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:'branch',CI_MERGE_REQUEST_TARGET_BRANCH_NAME:'main',
+    CI_MERGE_REQUEST_PROJECT_URL:'https://gitlab.example/project',CI_PROJECT_ID:'4',CI_PIPELINE_ID:'5',CI_JOB_ID:'6' };
   const child=spawn(binary || process.execPath,[...(binary ? [] : [cli]),...flags,'--no-comments'],{cwd:dir,stdio:'inherit',env:{
     PATH:process.env.PATH, SystemRoot:process.env.SystemRoot, HOME:dir, USERPROFILE:dir, TEMP:tmpdir(), TMP:tmpdir(),
     CODEX_HOME:dir,GITHUB_ACTIONS:'true',GITHUB_SERVER_URL:'https://github.com',GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:'example/repo',GITHUB_RUN_ID:'1',GITHUB_RUN_ATTEMPT:'1',
+    ...(gitlab ? mr : {}),
     KALUT_MCP_URL:'http://127.0.0.1:'+port+'/mcp',KALUT_PROJECT_SECRET:'fixture-project',MODEL_API_KEY:'fixture-model'}});
   const [code]=await once(child,'exit');
   console.log('MCP calls:',tools,'Model calls:',models);

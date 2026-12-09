@@ -1,6 +1,6 @@
 # Add this job to .gitlab-ci.yml and allow merge request pipelines.
-# Tag one trusted shell runner kalut-review. Install Git, Node.js 24 and
-# the reviewed Kalut release on its PATH outside the repository. Protect
+# Tag one trusted shell runner kalut-review. Install Git and the verified
+# binary as kalut (kalut.exe on Windows) on PATH outside the repository. Protect
 # and mask KALUT_PROJECT_SECRET and OPENAI_API_KEY in CI/CD settings.
 # Enable protected resources for merge request pipelines.
 kalut_review:
@@ -25,4 +25,4 @@ kalut_review:
         $CI_MERGE_REQUEST_SOURCE_BRANCH_PROTECTED == "true" &&
         $CI_MERGE_REQUEST_TARGET_BRANCH_PROTECTED == "true"
   script:
-    - kalut-review --runtime api --no-comments
+    - kalut review --runtime api --no-comments

@@ -12,7 +12,9 @@ Review changes to workflow definitions before allowing access to secrets. Keep t
 
 ### Command line
 
-Download a verified release or install the release tarball with npm on Node.js 22.15 or newer. Keep Git on PATH. The npm commands `kalut` and `kalut-review` run the same supervisor.
+Download the [release](https://github.com/Kalut-AI/Kalut-review/releases) for your OS and CPU. Verify the asset with `gh attestation verify <file> --repo Kalut-AI/Kalut-review` and compare its SHA-256 with the published `SHA256SUMS`. Install the binary as `kalut` (Windows uses `kalut.exe`) in a trusted directory on PATH. On Linux and macOS, grant execute permission with `chmod +x kalut`. The standalone binary includes Node.js. Git is required.
+
+Alternatively, install the verified release tarball with npm on Node.js 22.15 or newer. The npm commands `kalut` and `kalut-review` run the same supervisor.
 
 ```sh
 kalut init
@@ -23,7 +25,7 @@ kalut verify
 kalut review --runtime api --no-comments
 ```
 
-`init` creates a starter file and refuses to overwrite an existing one. `verify` reads the committed configuration at HEAD, calls only `kalut_status` and checks for a ready policy. It does not test model access. For reviews, use the protected base revision for configuration. A proposed change cannot select its own provider or prompt.
+`init` creates a starter file and refuses to overwrite an existing one. `verify` reads the committed configuration at HEAD (the base revision inside a PR or MR), calls only `kalut_status` and checks for a ready policy. It does not test model access. For reviews, use the protected base revision for configuration. A proposed change cannot select its own provider or prompt.
 
 ### Select a runtime
 
@@ -70,7 +72,7 @@ In the GitHub pull request or GitLab merge request job, check out the reviewed r
 ```sh
 export KALUT_MCP_URL=https://kalut.example.com/mcp
 export KALUT_HARNESS=codex
-node "$KALUT_RUNNER" --no-comments
+node "$KALUT_RUNNER" --runtime docker --no-comments
 ```
 
 The supervisor requires `KALUT_PROJECT_SECRET`. Set `OPENAI_API_KEY` for Codex or `ANTHROPIC_API_KEY` for Claude Code. A single provider can use `MODEL_API_KEY` instead. For mixed reviews set distinct keys for every selected provider. The supervisor refuses ambiguous credentials. Never supply provider secrets in TOML. Use a dedicated runner with trusted Docker access and approved outbound network destinations. Only the selected provider credential enters each worker. Models receive review inputs through the customer's configured provider.
