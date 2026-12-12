@@ -80,7 +80,9 @@ export function workerProfiles(profiles, bundle) {
 }
 
 export async function supervise({ mcp, ev, prepared, review, signal, comments, selections = {} }) {
-  await mcp.call('kalut_status');
+  // A saved preparation bypasses prepare, so verify permission before spending
+  // model budget. Completed receipts only need the normal status read.
+  await mcp.call('kalut_status', {}, { requireReview: prepared?.status !== 'completed' });
   const metadata = { ...ev.metadata };
   if (Object.keys(selections).length) metadata.agent_settings = selections;
   if (!prepared) {
@@ -139,6 +141,7 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
     if (comments) await comments(ev, result);
     return result.summary.status === 'changes_requested' ? 2 : 0;
   } catch (error) {
+    if (error.reason === 'plan_required' || error.reason === 'seat_required') throw error;
     if (!submitted && bound && ['in_progress','incomplete'].includes(job.status)) {
       const saved = await status();
       if (saved.review_job_id === id && saved.status === 'in_progress') {

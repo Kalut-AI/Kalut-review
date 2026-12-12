@@ -16,7 +16,7 @@ Run on the Linux worker or image builder with Docker, GitHub CLI and Bash. Use `
 
 ```bash
 set -euo pipefail
-version=v0.4.0
+version=v0.4.1
 arch=amd64
 repo=Kalut-AI/Kalut-review
 archive="kalut-review-runner-linux-$arch.tar.gz"
@@ -31,7 +31,7 @@ docker run --pull=never --rm --network=none \
   --entrypoint /usr/local/bin/kalut "$image" --version
 ```
 
-Expect `0.4.0`. Keep the verified local image protected from replacement. The release also publishes the multi-platform registry tag `ghcr.io/kalut-ai/kalut-review-runner:v0.4.0`. If you have registry access, pin the digest from the release workflow summary and verify the `oci://` reference with the same attestation constraints before pulling it.
+Expect `0.4.1`. Keep the verified local image protected from replacement. The release also publishes the multi-platform registry tag `ghcr.io/kalut-ai/kalut-review-runner:v0.4.1`. If you have registry access, pin the digest from the release workflow summary and verify the `oci://` reference with the same attestation constraints before pulling it.
 
 ## 3. Start one runner per queued job
 
