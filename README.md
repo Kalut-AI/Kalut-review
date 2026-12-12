@@ -17,7 +17,11 @@ On GitHub.com, the pinned reusable workflow supports two ways to deliver Kalut. 
 - **Bundled** (default) works on Linux, macOS and Windows. GitHub fetches the action from the same revision as the workflow. Its JavaScript dependencies are included. You need Git and Bash, which are available on GitHub-hosted runners. You can omit `distribution` and keep your existing `runner_label` and `runtime`.
 - **Preinstalled** runs on a dedicated Linux x86-64 or ARM64 runner. Follow the [runner image guide](runner-image/README.md) to verify and preload the image on each host, then use the [preinstalled example](examples/github-preinstalled.yml). A fresh, one-job container runs the CLI already in the image. Each job still fetches the checkout action and your Git history. It uses `runtime: api`. Runner labels route jobs, so restrict access to trusted private repositories and workflows separately.
 
-Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.4.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
+Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.4.1 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
+
+### Reading reports after a plan expires
+
+Existing reports remain available through MCP to authorized callers. Creating a review or continuing a saved job requires an active company subscription. With an updated Kalut Core server, v0.4.1 checks access before starting workers for new and unfinished jobs. If CI reports `plan_required`, ask the company administrator to renew in Settings → Billing. Completed reviews stay readable.
 
 ### Repository links and code changes
 

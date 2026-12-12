@@ -12,6 +12,10 @@ const reviewErrorCodes = new Set([
 ]);
 function rejection(name, data) {
   const code = data?.error?.code ?? data?.code;
+  if (code === 'plan_required') return new ReviewError(
+    'CI reviews require an active Kalut subscription. Ask your company administrator to select or renew a plan in Settings → Billing. Existing reports remain available.', code);
+  if (code === 'seat_required') return new ReviewError(
+    'Ask your company administrator to assign you a Kalut seat before starting review work.', code);
   const detail = reviewErrorCodes.has(code) ? ' (' + code + ')' : '';
   return new ReviewError('Kalut rejected ' + name + detail + '.', 'output_validation_failed');
 }
@@ -43,8 +47,10 @@ export async function connect(url, token) {
       }
       return {};
     },
-    async call(name, args = {}) {
-      const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 30000 });
+    async call(name, args = {}, { requireReview = false } = {}) {
+      const params = { name, arguments: args };
+      if (requireReview) params._meta = { 'kalut.ai/requireReview': true };
+      const response = await client.callTool(params, undefined, { timeout: 30000 });
       let data = response.structuredContent;
       if (data == null) {
         const text = response.content.find(item => item.type === 'text')?.text;

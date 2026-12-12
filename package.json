@@ -1,6 +1,6 @@
 {
   "name": "kalut-review",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Review GitHub pull requests and GitLab merge requests with Kalut on Linux, macOS and Windows",
   "files": ["bin/", "agents/", "src/", "NOTICE", "examples/"],
   "type": "module",
