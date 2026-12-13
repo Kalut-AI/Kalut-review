@@ -76,7 +76,7 @@ export async function policyPaths(base, head, signal) {
     { signal, limit: 4 * 1024 * 1024 });
   const paths = text.split('\0').filter(Boolean);
   if (!paths.length || paths.length > 50 || paths.some(path =>
-    path.length > 200 || /[\u0000-\u001f\u007f\ufffd\\]/u.test(path))) return;
+    path.length > 200 || path.trim() !== path || /^.:\//u.test(path) || /[\p{Cc}\ufffd\\]/u.test(path))) return;
   return paths;
 }
 

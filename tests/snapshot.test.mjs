@@ -110,6 +110,9 @@ test('the pinned comparison distinguishes added, deleted, renamed and modified f
     ['old path.txt',{side:'base',old_file:'old path.txt'}],
     ['added.txt',{side:'head',old_file:null}],
   ]));
+  await writeFile(' leading space.txt','content');
+  assert.equal(await policyPaths(base,commit('ambiguous path')), undefined);
+  await rm(' leading space.txt');
   await Promise.all(Array.from({length:51}, (_,i) => writeFile('bulk'+i,'content')));
   assert.equal(await policyPaths(base,commit('large change')), undefined);
 });
