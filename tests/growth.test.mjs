@@ -131,6 +131,7 @@ test('three reviewer observations become one attributed finding with verified ev
 
 test('zero findings do not imply strengths and a positive leaves the risk unchanged', async () => {
   const clean = await review({ clean: true });
+  assert.equal(clean.summary.text, 'No issues reported. Review covered Failure-path testing. Review excluded Resource cleanup.');
   assert.deepEqual(clean.positive_observations, []);
   const observed = await review({ clean: true, mutate: v => v.positive_observations.push(positive) });
   assert.deepEqual(observed.summary, clean.summary);

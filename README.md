@@ -184,6 +184,8 @@ jobs:
 
 ### Compatibility and verification
 
+The judge checks coverage even when reviewers find no issues. The supervisor skips grouping when there are no candidates and skips comment editing when there are no accepted findings. For a clean review, the summary identifies a reviewed area and any reported gaps. The coverage section retains the full list.
+
 Core returns a versioned execution plan linked to the prepared merge request and commit. Every reviewer gets one role prompt, the master instructions and frozen policy. An explicit trusted `instructions_file` replaces the role prompt. The supervisor enforces parallel reviewers, grouping, judging, comment editing, schema checks and a completed receipt. Unsupported or incomplete plans fail closed. Jobs prepared before this feature retain the legacy prompt path.
 
 Use `--no-comments` during the pilot. It still submits one structured review to Kalut. Exit codes are 0 for completion, 2 for requested changes and 1 for operational failure. Before making this a required check, pilot it on an approved repository and verify evidence quality, retries and comment updates. The runner recognizes existing comment fingerprints to avoid duplicate posts. Move any previous role settings and referenced prompt files to `.kalut/` on the protected branch and update their paths.
