@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ensure, ReviewError, validate } from './common.mjs';
-import { checkAttribution, growthFields, growthReport, verifiedEvidence } from './growth.mjs';
+import { checkAttribution, growthFields, growthReport, relativeLocation, verifiedEvidence } from './growth.mjs';
 
 const str = { type: 'string' };
 const strings = { type: 'array', items: str };
@@ -93,11 +93,9 @@ async function completeDecisions(agent, role, stage, input, schema, requiredIds,
     };
   }
 }
-export async function orchestrate({ agent, policy, diff, locations, reference, job, schema }) {
-  const context = { policy, diff };
-  if (locations) {
-    context.location_guidance = 'Report the repository-relative path and line numbers at the reviewed head, including after a rename. For a deleted file use its original path and base line numbers.';
-  }
+export async function orchestrate({ agent, policy, diff, locations, reference, job, schema, progress }) {
+  const context = { policy, diff,
+    location_guidance: 'Use repository-relative paths and head lines after a rename. For deleted files use original paths and base lines. Identify the change that caused each defect. Keep unrelated existing issues out of the review.' };
   const growth = growthFields(schema);
   const findingSchema = object({ ...finding.properties, ...growth.finding });
   const reviewerSchema = object({ findings: list(findingSchema), ...growth.report });
@@ -109,11 +107,12 @@ export async function orchestrate({ agent, policy, diff, locations, reference, j
   }));
   const failed = attempts.find(attempt => attempt.status === 'rejected');
   if (failed) throw failed.reason;
+  await progress?.('validating');
   const candidates = attempts.flatMap(attempt => attempt.value.candidates);
   const byId = new Map(candidates.map(c => [c.id, c.finding]));
   const ids = candidates.map(x => x.id);
   const grouped = await completeDecisions(agent, 'orchestrator', 'candidate grouping', {
-    ...context, candidates,
+    policy, candidates,
     task: 'Group all candidates by shared defect. Copy each candidate.id exactly once into a members list. Keep singletons. Return groups: [] for no candidates.',
   }, groupsSchema, ids, output => output.groups.map(group => group.members));
   const rules = frozenRuleCatalog(policy);
@@ -124,11 +123,12 @@ export async function orchestrate({ agent, policy, diff, locations, reference, j
     ...context, candidates, groups: grouped.groups,
     ...(Object.keys(growth.report).length ? { reviewer_reports: attempts.map(a => a.value.report) } : {}),
     allowed_rule_ids: ruleIds,
-    task: 'Verify every candidate. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue. Reject an unsupported policy claim.',
+    task: 'Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue.',
   }, judgeSchema, ids, output => [...output.accepted, ...output.rejected].map(group => group.members));
   const findings = verdict.accepted.map(decision => {
     const { identity, ...result } = decision.finding;
     checkAttribution(result);
+    result.location = relativeLocation(result.location);
     result.evidence = verifiedEvidence(decision, byId);
     ensure(identity.trim() && result.location.start_line > 0 && result.location.end_line >= result.location.start_line &&
       result.evidence.some(value => value.trim()), 'Judge supplied an unsupported finding.', 'output_validation_failed');
@@ -147,7 +147,7 @@ export async function orchestrate({ agent, policy, diff, locations, reference, j
   // Keep public finding IDs and fingerprints under supervisor control. The editor only needs short references.
   const drafts = findings.map(({ fingerprint, ...finding }, index) => ({ ...finding, id: 'F' + (index + 1) }));
   const edits = await completeDecisions(agent, 'orchestrator', 'comment editing', {
-    task: 'Edit one comment per accepted finding. Copy its short id exactly into comments[].id. Return comments: [] for no findings and summarize the verdict.',
+    task: 'Edit one comment per accepted finding. Copy its short id exactly into comments[].id. Return comments: [] for no findings. In text, name the most important impact and fix in one sentence or state the scope checked when clean. Omit internal IDs, candidate counts and grouping decisions.',
     findings: drafts, policy,
   }, editSchema, drafts.map(draft => draft.id), output => output.comments.map(comment => [comment.id]));
   const comments = new Map(edits.comments.map(({ id, ...text }) => [id, text]));

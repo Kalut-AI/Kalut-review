@@ -26,11 +26,14 @@ export async function connect(url, token) {
     requestInit: { headers: { Authorization: 'Bearer ' + token }, redirect: 'error' },
   });
   await client.connect(transport);
+  let progressSupported = false;
   return {
+    get progressSupported() { return progressSupported; },
     async preparationFields(signal) {
       // Inspect the input contract without changing how the SDK handles
       // legacy text-only replies on subsequent tool calls.
       let cursor;
+      let fields;
       for (let page = 0; page < 8; page++) {
         let result;
         try {
@@ -40,17 +43,18 @@ export async function connect(url, token) {
           if (error.code === ErrorCode.MethodNotFound) return {};
           throw error;
         }
+        progressSupported ||= result.tools.some(item => item.name === 'update_review_progress');
         const tool = result.tools.find(item => item.name === 'prepare_merge_request_review');
-        if (tool) return tool.inputSchema.properties ?? {};
-        if (!result.nextCursor) return {};
+        if (tool) fields = tool.inputSchema.properties ?? {};
+        if (!result.nextCursor || (fields && progressSupported)) break;
         cursor = result.nextCursor;
       }
-      return {};
+      return fields ?? {};
     },
     async call(name, args = {}, { requireReview = false } = {}) {
       const params = { name, arguments: args };
       if (requireReview) params._meta = { 'kalut.ai/requireReview': true };
-      const response = await client.callTool(params, undefined, { timeout: 30000 });
+      const response = await client.callTool(params, undefined, { timeout: name === 'update_review_progress' ? 5000 : 30000 });
       let data = response.structuredContent;
       if (data == null) {
         const text = response.content.find(item => item.type === 'text')?.text;

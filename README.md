@@ -23,6 +23,12 @@ Upgrading from an earlier version? Change the commit after `@` to the reviewed v
 
 Existing reports remain available through MCP to authorized callers. Creating a review or continuing a saved job requires an active company subscription. With an updated Kalut Core server, v0.4.1 checks access before starting workers for new and unfinished jobs. If CI reports `plan_required`, ask the company administrator to renew in Settings → Billing. Completed reviews stay readable.
 
+### Policy selection and review progress
+
+When Core advertises path support, the supervisor sends up to 50 repository-relative file names from the pinned comparison. It includes both sides of a rename. If any name cannot be represented safely or the change exceeds the limit, the supervisor omits the entire list so policy selection stays broad. Pull request bodies, file contents and diffs stay out of the preparation call.
+
+The supervisor reports reviewing, validation and submission readiness to compatible servers. The CI log shows elapsed time per role, including retries. A completed receipt remains the source of truth for the final result.
+
 ### Repository links and code changes
 
 The project controls repository links and code previews in the Kalut dashboard. Both start off. Turning them on leaves published pull request and merge request comments unchanged. Each viewer needs their own repository access for private previews.

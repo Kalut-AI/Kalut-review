@@ -41,6 +41,16 @@ export function growthFields(schema) {
 const nonblank = value => Boolean(value.trim());
 const invalid = 'output_validation_failed';
 
+// A worker may echo its container mount. Keep persisted references and
+// fingerprints portable and reject paths that leave the checkout.
+export function relativeLocation(location) {
+  const file = location.file.replace(/^\/snapshot\//, '').replace(/^\.\//, '');
+  ensure(file.trim() && !/^(?:[A-Za-z]:|\/)/.test(file) &&
+    !/[\u0000-\u001f\u007f\\]/.test(file) && !file.split('/').some(item => ['', '.', '..'].includes(item)),
+    'Expected a repository-relative file path.', invalid);
+  return { ...location, file };
+}
+
 export function checkAttribution(item) {
   if (item.change_origin === 'introduced') {
     ensure(item.origin_evidence.some(nonblank), 'Introduced change needs origin evidence.', invalid);
@@ -84,7 +94,8 @@ export function growthReport(verdict) {
     const seen = new Set();
     report.positive_observations = verdict.positive_observations.map(item => {
       checkAttribution(item);
-      const { file, start_line: start, end_line: end } = item.location;
+      const location = relativeLocation(item.location);
+      const { file, start_line: start, end_line: end } = location;
       ensure([file, item.category, item.title, item.observation].every(nonblank) &&
         Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start &&
         item.evidence.length && item.evidence.every(nonblank) && item.origin_evidence.every(nonblank),
@@ -96,7 +107,7 @@ export function growthReport(verdict) {
       seen.add(id);
       // General observations cite the concrete source range. A policy version
       // or policy source cannot be inferred from the public rule identifier.
-      return { ...item, id, source: 'agent_reported', reference, source_references: [reference],
+      return { ...item, location, id, source: 'agent_reported', reference, source_references: [reference],
         policy_id: null, policy_version: null, rule_id: null };
     });
   }

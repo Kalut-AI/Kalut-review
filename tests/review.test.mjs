@@ -168,6 +168,7 @@ test('company config is loaded from protected base, CLI overrides role, private 
 });
 test('repeat publication and stale events do not create duplicate comments', async () => {
   const result=await orchestrate({agent:role,policy,diff:'',reference,job,schema});
+  Object.assign(result.findings[0], { rule_id:'KALUT-12-0123456789ABCDEF', change_origin:'pre_existing' });
   const notes=[]; let head=ev.head;
   const req=async(url,options) => {
     let data;
@@ -178,6 +179,7 @@ test('repeat publication and stale events do not create duplicate comments', asy
   };
   const env={GITHUB_REPOSITORY:'owner/repo',GITHUB_TOKEN:'test'};
   await publish(ev,result,env,req);await publish(ev,result,env,req);assert.equal(notes.length,2);
+  assert.match(notes[0].body, /save.js:2 · Rule KALUT-12-0123456789ABCDEF · Pre-existing/);
   head='a'.repeat(40);await assert.rejects(publish(ev,result,env,req),/superseded/);assert.equal(notes.length,2);
 });
 test('standalone CLI has no interactive command passthrough or implicit image downloads', () => {

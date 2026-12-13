@@ -20170,9 +20170,14 @@ async function connect(url2, token) {
     requestInit: { headers: { Authorization: "Bearer " + token }, redirect: "error" }
   });
   await client.connect(transport);
+  let progressSupported = false;
   return {
+    get progressSupported() {
+      return progressSupported;
+    },
     async preparationFields(signal) {
       let cursor;
+      let fields;
       for (let page = 0; page < 8; page++) {
         let result;
         try {
@@ -20185,17 +20190,18 @@ async function connect(url2, token) {
           if (error2.code === ErrorCode.MethodNotFound) return {};
           throw error2;
         }
+        progressSupported ||= result.tools.some((item) => item.name === "update_review_progress");
         const tool = result.tools.find((item) => item.name === "prepare_merge_request_review");
-        if (tool) return tool.inputSchema.properties ?? {};
-        if (!result.nextCursor) return {};
+        if (tool) fields = tool.inputSchema.properties ?? {};
+        if (!result.nextCursor || fields && progressSupported) break;
         cursor = result.nextCursor;
       }
-      return {};
+      return fields ?? {};
     },
     async call(name, args = {}, { requireReview = false } = {}) {
       const params = { name, arguments: args };
       if (requireReview) params._meta = { "kalut.ai/requireReview": true };
-      const response = await client.callTool(params, void 0, { timeout: 3e4 });
+      const response = await client.callTool(params, void 0, { timeout: name === "update_review_progress" ? 5e3 : 3e4 });
       let data = response.structuredContent;
       if (data == null) {
         const text2 = response.content.find((item) => item.type === "text")?.text;
@@ -20625,6 +20631,16 @@ var diffOptions = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--fi
 async function pinnedDiff(base, head, signal) {
   const { text: text2 } = await run("git", [...diffOptions, base, head, "--"], { signal, limit: 4 * 1024 * 1024 });
   return text2;
+}
+async function policyPaths(base, head, signal) {
+  const { text: text2 } = await run(
+    "git",
+    [...diffOptions, "--no-renames", "--name-only", "-z", base, head, "--"],
+    { signal, limit: 4 * 1024 * 1024 }
+  );
+  const paths = text2.split("\0").filter(Boolean);
+  if (!paths.length || paths.length > 50 || paths.some((path) => path.length > 200 || /[\u0000-\u001f\u007f\ufffd\\]/u.test(path))) return;
+  return paths;
 }
 async function changedLocations(base, head, signal) {
   const { text: text2 } = await run(
@@ -21060,6 +21076,15 @@ function growthFields(schema) {
 }
 var nonblank = (value) => Boolean(value.trim());
 var invalid = "output_validation_failed";
+function relativeLocation(location) {
+  const file = location.file.replace(/^\/snapshot\//, "").replace(/^\.\//, "");
+  ensure(
+    file.trim() && !/^(?:[A-Za-z]:|\/)/.test(file) && !/[\u0000-\u001f\u007f\\]/.test(file) && !file.split("/").some((item) => ["", ".", ".."].includes(item)),
+    "Expected a repository-relative file path.",
+    invalid
+  );
+  return { ...location, file };
+}
 function checkAttribution(item) {
   if (item.change_origin === "introduced") {
     ensure(item.origin_evidence.some(nonblank), "Introduced change needs origin evidence.", invalid);
@@ -21105,7 +21130,8 @@ function growthReport(verdict) {
     const seen = /* @__PURE__ */ new Set();
     report.positive_observations = verdict.positive_observations.map((item) => {
       checkAttribution(item);
-      const { file, start_line: start, end_line: end } = item.location;
+      const location = relativeLocation(item.location);
+      const { file, start_line: start, end_line: end } = location;
       ensure(
         [file, item.category, item.title, item.observation].every(nonblank) && Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start && item.evidence.length && item.evidence.every(nonblank) && item.origin_evidence.every(nonblank),
         "Positive observation needs a concrete location and evidence.",
@@ -21118,6 +21144,7 @@ function growthReport(verdict) {
       seen.add(id);
       return {
         ...item,
+        location,
         id,
         source: "agent_reported",
         reference,
@@ -21223,11 +21250,12 @@ async function completeDecisions(agent, role, stage, input, schema, requiredIds,
     };
   }
 }
-async function orchestrate({ agent, policy, diff, locations, reference, job, schema }) {
-  const context = { policy, diff };
-  if (locations) {
-    context.location_guidance = "Report the repository-relative path and line numbers at the reviewed head, including after a rename. For a deleted file use its original path and base line numbers.";
-  }
+async function orchestrate({ agent, policy, diff, locations, reference, job, schema, progress }) {
+  const context = {
+    policy,
+    diff,
+    location_guidance: "Use repository-relative paths and head lines after a rename. For deleted files use original paths and base lines. Identify the change that caused each defect. Keep unrelated existing issues out of the review."
+  };
   const growth = growthFields(schema);
   const findingSchema = object4({ ...finding.properties, ...growth.finding });
   const reviewerSchema = object4({ findings: list2(findingSchema), ...growth.report });
@@ -21238,11 +21266,12 @@ async function orchestrate({ agent, policy, diff, locations, reference, job, sch
   }));
   const failed = attempts.find((attempt) => attempt.status === "rejected");
   if (failed) throw failed.reason;
+  await progress?.("validating");
   const candidates = attempts.flatMap((attempt) => attempt.value.candidates);
   const byId = new Map(candidates.map((c) => [c.id, c.finding]));
   const ids = candidates.map((x) => x.id);
   const grouped = await completeDecisions(agent, "orchestrator", "candidate grouping", {
-    ...context,
+    policy,
     candidates,
     task: "Group all candidates by shared defect. Copy each candidate.id exactly once into a members list. Keep singletons. Return groups: [] for no candidates."
   }, groupsSchema, ids, (output) => output.groups.map((group) => group.members));
@@ -21255,11 +21284,12 @@ async function orchestrate({ agent, policy, diff, locations, reference, job, sch
     groups: grouped.groups,
     ...Object.keys(growth.report).length ? { reviewer_reports: attempts.map((a) => a.value.report) } : {},
     allowed_rule_ids: ruleIds,
-    task: "Verify every candidate. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue. Reject an unsupported policy claim."
+    task: "Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue."
   }, judgeSchema, ids, (output) => [...output.accepted, ...output.rejected].map((group) => group.members));
   const findings = verdict.accepted.map((decision) => {
     const { identity, ...result } = decision.finding;
     checkAttribution(result);
+    result.location = relativeLocation(result.location);
     result.evidence = verifiedEvidence(decision, byId);
     ensure(identity.trim() && result.location.start_line > 0 && result.location.end_line >= result.location.start_line && result.evidence.some((value) => value.trim()), "Judge supplied an unsupported finding.", "output_validation_failed");
     if (rules && result.rule_id != null) {
@@ -21276,7 +21306,7 @@ async function orchestrate({ agent, policy, diff, locations, reference, job, sch
   ensure(new Set(findings.map((x) => x.id)).size === findings.length, "Duplicate accepted finding identity.");
   const drafts = findings.map(({ fingerprint, ...finding2 }, index) => ({ ...finding2, id: "F" + (index + 1) }));
   const edits = await completeDecisions(agent, "orchestrator", "comment editing", {
-    task: "Edit one comment per accepted finding. Copy its short id exactly into comments[].id. Return comments: [] for no findings and summarize the verdict.",
+    task: "Edit one comment per accepted finding. Copy its short id exactly into comments[].id. Return comments: [] for no findings. In text, name the most important impact and fix in one sentence or state the scope checked when clean. Omit internal IDs, candidate counts and grouping decisions.",
     findings: drafts,
     policy
   }, editSchema, drafts.map((draft) => draft.id), (output) => output.comments.map((comment) => [comment.id]));
@@ -21336,12 +21366,14 @@ async function publish(event2, result, env = process.env, request = fetch) {
   }
   for (const f of result.findings) {
     const marker = "<!-- kalut-review:" + f.fingerprint + " -->";
-    const location = f.location ? f.location.file + ":" + f.location.start_line : "";
+    const location = f.location ? f.location.file.replace(/^\/snapshot\//, "") + ":" + f.location.start_line : "";
     const safe = (text2) => String(text2).replaceAll("@", "@\u200B");
+    const rule = f.rule_id && /^KALUT-\d+-[A-F0-9]{16}$/.test(f.rule_id) ? "Rule " + f.rule_id : "";
+    const origin2 = f.change_origin === "pre_existing" ? "Pre-existing" : f.change_origin === "uncertain" ? "Origin uncertain" : "";
     const body = [
       marker,
       "**" + safe(f.title) + "** (" + f.severity + ")",
-      safe(location),
+      [safe(location), rule, origin2].filter(Boolean).join(" \xB7 "),
       safe(f.description),
       safe(f.recommendation),
       "Reviewed commit " + event2.head
@@ -21429,6 +21461,10 @@ async function supervise({ mcp, ev, prepared, review, signal, comments, selectio
   if (!prepared) {
     const fields = await mcp.preparationFields?.(signal) ?? {};
     if (Object.hasOwn(fields, "base_commit_sha")) metadata.base_commit_sha = await comparisonBase(ev, signal);
+    if (Object.hasOwn(fields, "changed_paths")) {
+      const paths = await policyPaths(metadata.base_commit_sha ?? await comparisonBase(ev, signal), ev.head, signal);
+      if (paths) metadata.changed_paths = paths;
+    }
     if (ev.sourceRepository && Object.hasOwn(fields, "source_repository_url")) {
       metadata.source_repository_url = ev.sourceRepository;
     }
@@ -21471,7 +21507,26 @@ async function supervise({ mcp, ev, prepared, review, signal, comments, selectio
           );
         }
       }
-      result = await review(job, bundle);
+      let sequence = 0;
+      const progress = async (stage) => {
+        signal.throwIfAborted();
+        if (prepared || !mcp.progressSupported || job.status !== "in_progress") return;
+        try {
+          await mcp.call("update_review_progress", {
+            review_run_id: id,
+            correlation_key: job.correlation_key,
+            sequence: ++sequence,
+            stage
+          });
+        } catch (error2) {
+          if (["plan_required", "seat_required"].includes(error2.reason)) throw error2;
+          console.warn("Kalut review: progress update unavailable for " + stage + ".");
+        }
+        signal.throwIfAborted();
+      };
+      await progress("reviewing");
+      result = await review(job, bundle, progress);
+      await progress("ready_to_submit");
       signal.throwIfAborted();
       await submit(mcp, job, result);
     }
@@ -21545,16 +21600,25 @@ async function main(argv) {
       selections: settings.agentSettings,
       signal: controller.signal,
       comments: values["no-comments"] ? null : publish,
-      async review(job, bundle) {
+      async review(job, bundle, progress) {
         const base = bundle.base ?? await comparisonBase(ev, controller.signal);
-        const diff = await pinnedDiff(base, ev.head, controller.signal);
         const fields = bundle.schema.$defs?.FindingLocation?.properties;
-        const locations = bundle.base && fields?.side && fields.old_file ? await changedLocations(base, ev.head, controller.signal) : void 0;
+        const [diff, locations] = await Promise.all([
+          pinnedDiff(base, ev.head, controller.signal),
+          bundle.base && fields?.side && fields.old_file ? changedLocations(base, ev.head, controller.signal) : void 0
+        ]);
         const profiles = workerProfiles(settings.agents, bundle);
         const workersApi = settings.runtime === "api" ? await nativeWorkers(profiles, controller.signal) : settings.runtime === "native" ? await cliWorkers(profiles, controller.signal) : await workers(image, ev.head, profiles, controller.signal);
         try {
-          const agent = (...args) => runRole(workersApi.agent, controller.signal, args);
-          return await orchestrate({ agent, policy: bundle.policy, schema: bundle.schema, diff, locations, reference: ev.reference, job });
+          const agent = async (...args) => {
+            const [role, , schema] = args;
+            const stage = role === "orchestrator" ? schema.properties.groups ? "grouping" : "editing" : role;
+            const start = performance.now();
+            const result = await runRole(workersApi.agent, controller.signal, args);
+            console.log("Kalut stage " + stage + " completed in " + Math.round(performance.now() - start) + " ms.");
+            return result;
+          };
+          return await orchestrate({ agent, progress, policy: bundle.policy, schema: bundle.schema, diff, locations, reference: ev.reference, job });
         } finally {
           await workersApi.clean();
         }

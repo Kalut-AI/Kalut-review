@@ -6,7 +6,7 @@ import { createWriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { archiveSnapshot } from '../src/docker.mjs';
-import { changedLocations, comparisonBase, event, pinnedDiff } from '../src/event.mjs';
+import { changedLocations, comparisonBase, event, pinnedDiff, policyPaths } from '../src/event.mjs';
 
 test('snapshot includes export-ignored directories and preserves unsubstituted source',async () => {
   const cwd=process.cwd(), dir=await mkdtemp(join(tmpdir(),'kalut-review-snapshot-'));
@@ -102,10 +102,14 @@ test('the pinned comparison distinguishes added, deleted, renamed and modified f
   const diff = await pinnedDiff(base,head);
   assert.ok(!diff.includes('target only'));
   assert.ok(diff.includes('second version'));
+  assert.deepEqual(await policyPaths(base,head),
+    ['added.txt','new path.txt','old path.txt','one/name.txt','two/name.txt']);
   assert.deepEqual(await changedLocations(base,head),new Map([
     ['one/name.txt',{side:'head'}],['two/name.txt',{side:'base'}],
     ['new path.txt',{side:'head',old_file:'old path.txt'}],
     ['old path.txt',{side:'base',old_file:'old path.txt'}],
     ['added.txt',{side:'head',old_file:null}],
   ]));
+  await Promise.all(Array.from({length:51}, (_,i) => writeFile('bulk'+i,'content')));
+  assert.equal(await policyPaths(base,commit('large change')), undefined);
 });

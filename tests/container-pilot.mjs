@@ -30,7 +30,7 @@ const finding = {
   evidence:['The fixture changes the only stored value.'],
 };
 const members = ['1-1','2-1','3-1'];
-const models=[], tools=[];
+const models=[], tools=[], progress=[];
 const server=createServer(async(req,res)=>{
   try {
     if(req.method!=='POST'){res.writeHead(405).end();return;}
@@ -45,15 +45,24 @@ const server=createServer(async(req,res)=>{
       if(msg.method==='tools/list'){
         if (!msg.params.cursor) return rpc({tools:[],nextCursor:'next'});
         assert.equal(msg.params.cursor,'next');
-        const properties = structured ? {base_commit_sha:{type:'string'},source_repository_url:{type:'string'}} : {};
-        return rpc({tools:[{name:'prepare_merge_request_review',inputSchema:{type:'object',properties}}]});
+        const properties = structured ? {base_commit_sha:{type:'string'},source_repository_url:{type:'string'},changed_paths:{type:'array'}} : {};
+        const catalog = [{name:'prepare_merge_request_review',inputSchema:{type:'object',properties}}];
+        if (structured) catalog.push({name:'update_review_progress',inputSchema:{type:'object'}});
+        return rpc({tools:catalog});
       }
       const {name,arguments:args}=msg.params;tools.push(name);
       let data={};
       assert.ok(!JSON.stringify(args).includes('secret-only-in-diff'));
       if(name==='kalut_status') data={project_id:15,ready_policy_count:1};
+      if (name === 'update_review_progress') {
+        assert.equal(args.correlation_key, 'private-kalut-correlation');
+        assert.equal(args.review_run_id, 17);
+        assert.deepEqual(Object.keys(args).sort(), ['correlation_key','review_run_id','sequence','stage']);
+        progress.push([args.sequence, args.stage]);
+      }
       if(name==='prepare_merge_request_review'){
         assert.equal(args.commit_sha,head);
+        assert.deepEqual(args.changed_paths, structured ? git('diff','--name-only',ancestor,head).split('\n') : undefined);
         assert.equal(args.base_commit_sha,structured ? ancestor : undefined);
         assert.equal(args.source_repository_url,structured && gitlab ? 'https://gitlab.example/contributor/project' : undefined);
         if (gitlab) {
@@ -109,6 +118,7 @@ const server=createServer(async(req,res)=>{
       assert.ok(prompt.includes('Project policy: preserve file format.'));
       models.push(msg.model);
       const props=msg.text.format.schema.properties;
+      if (props.groups || props.comments) assert.ok(!prompt.includes('secret-only-in-diff'));
       let output;
       if (props.findings) {
         output = { findings: [finding] };
@@ -175,4 +185,5 @@ try{
   assert.equal(result.findings.length,1);assert.match(result.findings[0].id,/^KX-[a-f0-9]{20}$/);
   assert.equal(groupingCalls,2);assert.equal(models.filter(m=>m==='fixture-judge').length,1);assert.equal(models.length,7);
   assert.equal(tools.filter(t=>t==='submit_merge_request_review').length,1);
+  assert.deepEqual(progress, structured ? [[1,'reviewing'],[2,'validating'],[3,'ready_to_submit']] : []);
 }finally{server.closeAllConnections();server.close();await rm(workspace,{recursive:true,force:true});}

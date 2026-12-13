@@ -7,7 +7,7 @@ import { nativeWorkers as apiWorkers } from './native.mjs';
 import { cliWorkers } from './cli-workers.mjs';
 import { configFor, runtimeFor } from './config.mjs';
 import { agentSettings, codexSettings } from './harness.mjs';
-import { changedLocations, comparisonBase, event, pinnedDiff } from './event.mjs';
+import { changedLocations, comparisonBase, event, pinnedDiff, policyPaths } from './event.mjs';
 import { orchestrate } from './contracts.mjs';
 import { publish } from './publish.mjs';
 import { ensure, release, ReviewError, roles } from './common.mjs';
@@ -88,6 +88,10 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
   if (!prepared) {
     const fields = await mcp.preparationFields?.(signal) ?? {};
     if (Object.hasOwn(fields, 'base_commit_sha')) metadata.base_commit_sha = await comparisonBase(ev, signal);
+    if (Object.hasOwn(fields, 'changed_paths')) {
+      const paths = await policyPaths(metadata.base_commit_sha ?? await comparisonBase(ev, signal), ev.head, signal);
+      if (paths) metadata.changed_paths = paths;
+    }
     if (ev.sourceRepository && Object.hasOwn(fields, 'source_repository_url')) {
       metadata.source_repository_url = ev.sourceRepository;
     }
@@ -127,7 +131,24 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
             'Prepared review does not match the requested settings for ' + role + '.', 'context_unavailable');
         }
       }
-      result = await review(job, bundle);
+      // Saved attempts can already have a later sequence. Do not reset them.
+      let sequence = 0;
+      const progress = async stage => {
+        signal.throwIfAborted();
+        if (prepared || !mcp.progressSupported || job.status !== 'in_progress') return;
+        try {
+          await mcp.call('update_review_progress', {
+            review_run_id: id, correlation_key: job.correlation_key, sequence: ++sequence, stage,
+          });
+        } catch (error) {
+          if (['plan_required','seat_required'].includes(error.reason)) throw error;
+          console.warn('Kalut review: progress update unavailable for ' + stage + '.');
+        }
+        signal.throwIfAborted();
+      };
+      await progress('reviewing');
+      result = await review(job, bundle, progress);
+      await progress('ready_to_submit');
       signal.throwIfAborted();
       await submit(mcp, job, result);
     }
@@ -191,19 +212,27 @@ export async function main(argv) {
     const prepared = values.prepared && JSON.parse(await readFile(values.prepared,'utf8'));
     return await supervise({
       mcp, ev, prepared, selections:settings.agentSettings, signal:controller.signal, comments:values['no-comments'] ? null : publish,
-      async review(job, bundle) {
+      async review(job, bundle, progress) {
         const base = bundle.base ?? await comparisonBase(ev, controller.signal);
-        const diff = await pinnedDiff(base, ev.head, controller.signal);
         const fields = bundle.schema.$defs?.FindingLocation?.properties;
-        const locations = bundle.base && fields?.side && fields.old_file
-          ? await changedLocations(base, ev.head, controller.signal) : undefined;
+        const [diff, locations] = await Promise.all([
+          pinnedDiff(base, ev.head, controller.signal),
+          bundle.base && fields?.side && fields.old_file ? changedLocations(base, ev.head, controller.signal) : undefined,
+        ]);
         const profiles = workerProfiles(settings.agents, bundle);
         const workersApi = settings.runtime === 'api' ? await apiWorkers(profiles, controller.signal)
           : settings.runtime === 'native' ? await cliWorkers(profiles, controller.signal)
           : await workers(image, ev.head, profiles, controller.signal);
         try {
-          const agent = (...args) => runRole(workersApi.agent, controller.signal, args);
-          return await orchestrate({ agent, policy:bundle.policy, schema:bundle.schema, diff, locations, reference:ev.reference, job });
+          const agent = async (...args) => {
+            const [role, , schema] = args;
+            const stage = role === 'orchestrator' ? (schema.properties.groups ? 'grouping' : 'editing') : role;
+            const start = performance.now();
+            const result = await runRole(workersApi.agent, controller.signal, args);
+            console.log('Kalut stage ' + stage + ' completed in ' + Math.round(performance.now() - start) + ' ms.');
+            return result;
+          };
+          return await orchestrate({ agent, progress, policy:bundle.policy, schema:bundle.schema, diff, locations, reference:ev.reference, job });
         } finally { await workersApi.clean(); }
       },
     });
