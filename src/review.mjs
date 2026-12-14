@@ -232,7 +232,7 @@ export async function main(argv) {
             console.log('Kalut stage ' + stage + ' completed in ' + Math.round(performance.now() - start) + ' ms.');
             return result;
           };
-          return await orchestrate({ agent, progress, policy:bundle.policy, schema:bundle.schema, diff, locations, reference:ev.reference, job });
+          return await orchestrate({ agent, progress, policy:bundle.policy, policySeverities:bundle.policySeverities, schema:bundle.schema, diff, locations, reference:ev.reference, job });
         } finally { await workersApi.clean(); }
       },
     });

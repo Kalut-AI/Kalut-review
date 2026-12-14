@@ -38,6 +38,16 @@ test('structured plans isolate instructions, preserve protected overrides and om
   }
 });
 
+test('frozen policy levels validate identifiers and levels while preserving older plans', () => {
+  const freeze = policy_severities => frozen({...prepared,execution_plan:{...plan,policy_severities}});
+  const levels = {1:'suggestion',2:'low',3:'medium',4:'high',5:'critical',6:'ai_decision'};
+  assert.deepEqual(freeze(levels).policySeverities, levels);
+  assert.equal(frozen(prepared).policySeverities, undefined);
+  for (const value of [null, [], {}, {'0':'low'}, {'01':'critical'}, {1:'xhigh'}, {1:'ai'}, {1:'suggestions'}]) {
+    assert.throws(() => freeze(value), /execution plan/);
+  }
+});
+
 test('an unsupported, partial or secret-bearing plan fails closed', () => {
   for (const patch of [{ version: 2 }, { execution: {} }, { output_schema: [] }, { policy: '' },
     { agents: plan.agents.slice(1) }, { agents: [...plan.agents.slice(1), plan.agents[1]] },

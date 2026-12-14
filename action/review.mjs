@@ -7370,6 +7370,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 var release = JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version;
+var findingLabels = {
+  suggestion: "Suggestions",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  critical: "Critical"
+};
+var findingLevels = Object.keys(findingLabels);
 var roles = ["reviewer1", "reviewer2", "reviewer3", "orchestrator", "judge"];
 var validator = (0, import_ajv_formats.default)(new import_ajv.default({ strict: false }));
 var ReviewError = class extends Error {
@@ -20137,6 +20145,7 @@ function modelCredentials(agents, env) {
 
 // src/mcp.mjs
 var reviewErrorCodes = /* @__PURE__ */ new Set([
+  "review_policy_severity_mismatch",
   "review_policy_not_assigned",
   "review_rule_not_in_bundle",
   "review_coverage_not_in_bundle",
@@ -20223,6 +20232,12 @@ function frozen(job) {
     const valid = (value) => typeof value === "string" && value.trim().length > 0;
     const requirePlan = (ok) => ensure(ok, "Invalid or unsupported review execution plan.", "context_unavailable");
     requirePlan(plan?.version === 1 && valid(job.correlation_key) && valid(plan.master_prompt) && valid(plan.policy) && plan.output_schema?.type === "object" && plan.execution?.parallel_reviewers === true && plan.execution.independent_contexts === true && plan.execution.judge_required === true && Array.isArray(plan.agents) && plan.agents.length === roles.length && !JSON.stringify(plan).includes(job.correlation_key));
+    const policySeverities = plan.policy_severities;
+    if (Object.hasOwn(plan, "policy_severities")) {
+      requirePlan(policySeverities && typeof policySeverities === "object" && !Array.isArray(policySeverities));
+      const entries = Object.entries(policySeverities);
+      requirePlan(entries.length > 0 && entries.every(([id, level]) => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)) && (level === "ai_decision" || findingLevels.includes(level))));
+    }
     const prompts = /* @__PURE__ */ new Map();
     const settings = {};
     for (const agent of plan.agents) {
@@ -20238,6 +20253,7 @@ function frozen(job) {
     }
     return {
       policy: plan.policy,
+      policySeverities,
       schema: plan.output_schema,
       prompts,
       settings,
@@ -21171,7 +21187,7 @@ var finding = object4({
   recommendation: str,
   evidence: strings,
   category: str,
-  severity: { type: "string", enum: ["low", "medium", "high", "critical"] },
+  severity: { type: "string", enum: findingLevels },
   confidence: { type: "number" },
   policy_id: nullable2("integer"),
   rule_id: nullable2("string"),
@@ -21263,14 +21279,39 @@ function cleanSummary(coverage2) {
   if (unchecked.length > 1) lines.push(unchecked.length + " areas were not reviewed.");
   return lines.join(" ");
 }
-async function orchestrate({ agent, policy, diff, locations, reference, job, schema, progress }) {
+function applyPolicyLevels(findings, levels, decisions) {
+  if (!levels) return;
+  const chosen = /* @__PURE__ */ new Map();
+  for (const { policy_id, severity } of decisions ?? []) {
+    ensure(
+      levels[policy_id] === "ai_decision" && !chosen.has(policy_id),
+      "Unexpected or duplicate AI policy decision.",
+      "output_validation_failed"
+    );
+    chosen.set(policy_id, severity);
+  }
+  const used = /* @__PURE__ */ new Set();
+  for (const finding2 of findings) {
+    if (finding2.policy_id == null) continue;
+    const level = levels[finding2.policy_id];
+    if (level === "ai_decision") used.add(finding2.policy_id);
+    const severity = level === "ai_decision" ? chosen.get(finding2.policy_id) : level;
+    ensure(findingLevels.includes(severity), "Missing frozen or AI policy severity.", "output_validation_failed");
+    finding2.severity = severity;
+  }
+  ensure(used.size === chosen.size, "AI decision has no accepted finding.", "output_validation_failed");
+}
+async function orchestrate({ agent, policy, policySeverities, diff, locations, reference, job, schema, progress }) {
+  const guidance2 = { policy, ...policySeverities ? { policy_severities: policySeverities } : {} };
   const context = {
-    policy,
+    ...guidance2,
     diff,
     location_guidance: "Use repository-relative paths and head lines after a rename. For deleted files use original paths and base lines. Identify the change that caused each defect. Keep unrelated existing issues out of the review."
   };
   const growth = growthFields(schema);
-  const findingSchema = object4({ ...finding.properties, ...growth.finding });
+  const legacy = !policySeverities && !schema.$defs?.FindingEvidenceSeverity?.enum?.includes("suggestion");
+  const severity = legacy ? { type: "string", enum: findingLevels.slice(1) } : finding.properties.severity;
+  const findingSchema = object4({ ...finding.properties, severity, ...growth.finding });
   const reviewerSchema = object4({ findings: list2(findingSchema), ...growth.report });
   const attempts = await Promise.allSettled([1, 2, 3].map(async (number4) => {
     const res = await agent("reviewer" + number4, context, reviewerSchema);
@@ -21284,20 +21325,28 @@ async function orchestrate({ agent, policy, diff, locations, reference, job, sch
   const byId = new Map(candidates.map((c) => [c.id, c.finding]));
   const ids = candidates.map((x) => x.id);
   const grouped = !ids.length ? { groups: [] } : await completeDecisions(agent, "orchestrator", "candidate grouping", {
-    policy,
+    ...guidance2,
     candidates,
     task: "Group all candidates by shared defect. Copy each candidate.id exactly once into a members list. Keep singletons."
   }, groupsSchema, ids, (output) => output.groups.map((group) => group.members));
   const rules = frozenRuleCatalog(policy);
   const ruleIds = rules ? [...rules.keys()] : void 0;
-  const judgeSchema = rules ? citationSchema(ruleIds, findingSchema, growth.report) : verdictFor(findingSchema, growth.report);
+  const aiPolicies = Object.entries(policySeverities ?? {}).filter(([, level]) => level === "ai_decision").map(([id]) => Number(id));
+  const judgeReport = { ...growth.report };
+  if (aiPolicies.length) {
+    judgeReport.policy_decisions = list2(object4({
+      policy_id: aiPolicies.length <= 250 ? { ...integer2, enum: aiPolicies } : integer2,
+      severity
+    }));
+  }
+  const judgeSchema = rules ? citationSchema(ruleIds, findingSchema, judgeReport) : verdictFor(findingSchema, judgeReport);
   const verdict = await completeDecisions(agent, "judge", "policy judgment", {
     ...context,
     candidates,
     groups: grouped.groups,
     ...Object.keys(growth.report).length ? { reviewer_reports: attempts.map((a) => a.value.report) } : {},
     allowed_rule_ids: ruleIds,
-    task: "Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue."
+    task: "Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue." + (aiPolicies.length ? " In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>." : "")
   }, judgeSchema, ids, (output) => [...output.accepted, ...output.rejected].map((group) => group.members));
   const findings = verdict.accepted.map((decision) => {
     const { identity, ...result } = decision.finding;
@@ -21316,13 +21365,14 @@ async function orchestrate({ agent, policy, diff, locations, reference, job, sch
     result.id = "KX-" + result.fingerprint.slice(0, 20);
     return result;
   });
+  applyPolicyLevels(findings, policySeverities, verdict.policy_decisions);
   ensure(new Set(findings.map((x) => x.id)).size === findings.length, "Duplicate accepted finding identity.");
   const drafts = findings.map(({ fingerprint, ...finding2 }, index) => ({ ...finding2, id: "F" + (index + 1) }));
   const report = growthReport(verdict);
   const edits = !drafts.length ? { comments: [], text: cleanSummary(report.coverage) } : await completeDecisions(agent, "orchestrator", "comment editing", {
     task: "Edit one comment per accepted finding. Copy its short id exactly into comments[].id. In text, name the most important impact and fix in one sentence. Omit internal IDs, candidate counts and grouping decisions.",
     findings: drafts,
-    policy
+    ...guidance2
   }, editSchema, drafts.map((draft) => draft.id), (output) => output.comments.map((comment) => [comment.id]));
   const comments = new Map(edits.comments.map(({ id, ...text2 }) => [id, text2]));
   const severities = ["critical", "high", "medium", "low"];
@@ -21386,7 +21436,7 @@ async function publish(event2, result, env = process.env, request = fetch) {
     const origin2 = f.change_origin === "pre_existing" ? "Pre-existing" : f.change_origin === "uncertain" ? "Origin uncertain" : "";
     const body = [
       marker,
-      "**" + safe(f.title) + "** (" + f.severity + ")",
+      "**" + safe(f.title) + "** (" + findingLabels[f.severity] + ")",
       [safe(location), rule, origin2].filter(Boolean).join(" \xB7 "),
       safe(f.description),
       safe(f.recommendation),
@@ -21632,7 +21682,7 @@ async function main(argv) {
             console.log("Kalut stage " + stage + " completed in " + Math.round(performance.now() - start) + " ms.");
             return result;
           };
-          return await orchestrate({ agent, progress, policy: bundle.policy, schema: bundle.schema, diff, locations, reference: ev.reference, job });
+          return await orchestrate({ agent, progress, policy: bundle.policy, policySeverities: bundle.policySeverities, schema: bundle.schema, diff, locations, reference: ev.reference, job });
         } finally {
           await workersApi.clean();
         }

@@ -1,12 +1,12 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ErrorCode, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import { ensure, ReviewError, release, roles } from './common.mjs';
+import { ensure, findingLevels, ReviewError, release, roles } from './common.mjs';
 import { agentSettings } from './harness.mjs';
 
 // Only these machine codes may enter CI logs. Server messages can contain customer data.
 const reviewErrorCodes = new Set([
-  'review_policy_not_assigned', 'review_rule_not_in_bundle', 'review_coverage_not_in_bundle',
+  'review_policy_severity_mismatch', 'review_policy_not_assigned', 'review_rule_not_in_bundle', 'review_coverage_not_in_bundle',
   'review_attempt_mismatch', 'review_already_failed', 'review_already_cancelled', 'review_result_conflict',
   'review_run_mismatch', 'merge_request_mismatch', 'commit_sha_mismatch', 'schema_invalid', 'validation_error',
 ]);
@@ -80,6 +80,14 @@ export function frozen(job) {
       plan.execution?.parallel_reviewers === true && plan.execution.independent_contexts === true &&
       plan.execution.judge_required === true && Array.isArray(plan.agents) && plan.agents.length === roles.length &&
       !JSON.stringify(plan).includes(job.correlation_key));
+    const policySeverities = plan.policy_severities;
+    if (Object.hasOwn(plan, 'policy_severities')) {
+      requirePlan(policySeverities && typeof policySeverities === 'object' && !Array.isArray(policySeverities));
+      const entries = Object.entries(policySeverities);
+      requirePlan(entries.length > 0 && entries.every(([id, level]) =>
+        /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)) &&
+        (level === 'ai_decision' || findingLevels.includes(level))));
+    }
     const prompts = new Map();
     const settings = {};
     for (const agent of plan.agents) {
@@ -93,7 +101,7 @@ export function frozen(job) {
     if (Object.hasOwn(plan, 'base_commit_sha')) {
       requirePlan(typeof plan.base_commit_sha === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(plan.base_commit_sha));
     }
-    return { policy: plan.policy, schema: plan.output_schema, prompts, settings, master: plan.master_prompt,
+    return { policy: plan.policy, policySeverities, schema: plan.output_schema, prompts, settings, master: plan.master_prompt,
       base: plan.base_commit_sha,
       reference: { provider: ref.provider, external_id: ref.external_id, commit_sha: ref.commit_sha } };
   }

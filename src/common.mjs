@@ -5,6 +5,10 @@ import Ajv from 'ajv';
 import formats from 'ajv-formats';
 
 export const release = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version;
+export const findingLabels = {
+  suggestion:'Suggestions', low:'Low', medium:'Medium', high:'High', critical:'Critical',
+};
+export const findingLevels = Object.keys(findingLabels);
 export const roles = ['reviewer1', 'reviewer2', 'reviewer3', 'orchestrator', 'judge'];
 export const validator = formats(new Ajv({ strict: false }));
 export class ReviewError extends Error {

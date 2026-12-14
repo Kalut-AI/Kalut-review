@@ -17,11 +17,15 @@ On GitHub.com, the pinned reusable workflow supports two ways to deliver Kalut. 
 - **Bundled** (default) works on Linux, macOS and Windows. GitHub fetches the action from the same revision as the workflow. Its JavaScript dependencies are included. You need Git and Bash, which are available on GitHub-hosted runners. You can omit `distribution` and keep your existing `runner_label` and `runtime`.
 - **Preinstalled** runs on a dedicated Linux x86-64 or ARM64 runner. Follow the [runner image guide](runner-image/README.md) to verify and preload the image on each host, then use the [preinstalled example](examples/github-preinstalled.yml). A fresh, one-job container runs the CLI already in the image. Each job still fetches the checkout action and your Git history. It uses `runtime: api`. Runner labels route jobs, so restrict access to trusted private repositories and workflows separately.
 
-Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.4.1 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
+Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.5.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
 
 ### Reading reports after a plan expires
 
-Existing reports remain available through MCP to authorized callers. Creating a review or continuing a saved job requires an active company subscription. With an updated Kalut Core server, v0.4.1 checks access before starting workers for new and unfinished jobs. If CI reports `plan_required`, ask the company administrator to renew in Settings → Billing. Completed reviews stay readable.
+Existing reports remain available through MCP to authorized callers. Creating a review or continuing a saved job requires an active company subscription. With an updated Kalut Core server, v0.4.1 and later check access before starting workers for new and unfinished jobs. If CI reports `plan_required`, ask the company administrator to renew in Settings → Billing. Completed reviews stay readable.
+
+### Policy severity in v0.5.0
+
+Upgrade the pinned action, standalone CLI or preinstalled image to v0.5.0 to use Suggestions and a shared AI decision for each policy. Older versions can submit a different level from the project setting, which Core rejects. Previously prepared reviews keep their saved instructions.
 
 ### Policy selection and review progress
 
@@ -187,6 +191,8 @@ jobs:
 The judge checks coverage even when reviewers find no issues. The supervisor skips grouping when there are no candidates and skips comment editing when there are no accepted findings. For a clean review, the summary identifies a reviewed area and any reported gaps. The coverage section retains the full list.
 
 Core returns a versioned execution plan linked to the prepared merge request and commit. Every reviewer gets one role prompt, the master instructions and frozen policy. An explicit trusted `instructions_file` replaces the role prompt. The supervisor enforces parallel reviewers, grouping, judging, comment editing, schema checks and a completed receipt. Unsupported or incomplete plans fail closed. Jobs prepared before this feature retain the legacy prompt path.
+
+For reviews with `policy_severities`, every role receives the levels saved at preparation. A finding citing a policy inherits its project setting. With **AI decide**, the judge selects one level for all accepted findings from that policy in this review. The supervisor applies those levels before editing comments and computing the summary. High and Critical request changes. Suggestions are non-blocking advice and count separately from issues. General findings keep their own evidence-based severity.
 
 Use `--no-comments` during the pilot. It still submits one structured review to Kalut. Exit codes are 0 for completion, 2 for requested changes and 1 for operational failure. Before making this a required check, pilot it on an approved repository and verify evidence quality, retries and comment updates. The runner recognizes existing comment fingerprints to avoid duplicate posts. Move any previous role settings and referenced prompt files to `.kalut/` on the protected branch and update their paths.
 
