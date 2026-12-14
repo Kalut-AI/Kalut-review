@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ensure, ReviewError, validate } from './common.mjs';
+import { ensure, findingLevels, ReviewError, validate } from './common.mjs';
 import { checkAttribution, growthFields, growthReport, relativeLocation, verifiedEvidence } from './growth.mjs';
 
 const str = { type: 'string' };
@@ -10,7 +10,7 @@ const list = items => ({ type: 'array', items });
 const object = properties => ({ type: 'object', properties, additionalProperties: false, required: Object.keys(properties) });
 const finding = object({
   title: str, description: str, recommendation: str, evidence: strings,
-  category: str, severity: { type: 'string', enum: ['low','medium','high','critical'] },
+  category: str, severity: { type: 'string', enum: findingLevels },
   confidence: { type: 'number' }, policy_id: nullable('integer'), rule_id: nullable('string'),
   location: object({ file: str, start_line: integer, end_line: integer }),
   identity: str,
@@ -109,11 +109,37 @@ function cleanSummary(coverage) {
   return lines.join(' ');
 }
 
-export async function orchestrate({ agent, policy, diff, locations, reference, job, schema, progress }) {
-  const context = { policy, diff,
+// Resolve labels only after the judge has verified citations. Candidate labels
+// are provisional. A job never changes the saved project setting.
+function applyPolicyLevels(findings, levels, decisions) {
+  if (!levels) return;
+  const chosen = new Map();
+  for (const { policy_id, severity } of decisions ?? []) {
+    ensure(levels[policy_id] === 'ai_decision' && !chosen.has(policy_id),
+      'Unexpected or duplicate AI policy decision.', 'output_validation_failed');
+    chosen.set(policy_id, severity);
+  }
+  const used = new Set();
+  for (const finding of findings) {
+    if (finding.policy_id == null) continue;
+    const level = levels[finding.policy_id];
+    if (level === 'ai_decision') used.add(finding.policy_id);
+    const severity = level === 'ai_decision' ? chosen.get(finding.policy_id) : level;
+    ensure(findingLevels.includes(severity), 'Missing frozen or AI policy severity.', 'output_validation_failed');
+    finding.severity = severity;
+  }
+  ensure(used.size === chosen.size, 'AI decision has no accepted finding.', 'output_validation_failed');
+}
+
+export async function orchestrate({ agent, policy, policySeverities, diff, locations, reference, job, schema, progress }) {
+  const guidance = { policy, ...(policySeverities ? { policy_severities: policySeverities } : {}) };
+  const context = { ...guidance, diff,
     location_guidance: 'Use repository-relative paths and head lines after a rename. For deleted files use original paths and base lines. Identify the change that caused each defect. Keep unrelated existing issues out of the review.' };
   const growth = growthFields(schema);
-  const findingSchema = object({ ...finding.properties, ...growth.finding });
+  // Older frozen output schemas may predate suggestion support.
+  const legacy = !policySeverities && !schema.$defs?.FindingEvidenceSeverity?.enum?.includes('suggestion');
+  const severity = legacy ? { type:'string', enum:findingLevels.slice(1) } : finding.properties.severity;
+  const findingSchema = object({ ...finding.properties, severity, ...growth.finding });
   const reviewerSchema = object({ findings: list(findingSchema), ...growth.report });
   const attempts = await Promise.allSettled([1,2,3].map(async number => {
     const res = await agent('reviewer' + number, context, reviewerSchema);
@@ -128,18 +154,27 @@ export async function orchestrate({ agent, policy, diff, locations, reference, j
   const byId = new Map(candidates.map(c => [c.id, c.finding]));
   const ids = candidates.map(x => x.id);
   const grouped = !ids.length ? { groups: [] } : await completeDecisions(agent, 'orchestrator', 'candidate grouping', {
-    policy, candidates,
+    ...guidance, candidates,
     task: 'Group all candidates by shared defect. Copy each candidate.id exactly once into a members list. Keep singletons.',
   }, groupsSchema, ids, output => output.groups.map(group => group.members));
   const rules = frozenRuleCatalog(policy);
   const ruleIds = rules ? [...rules.keys()] : undefined;
-  const judgeSchema = rules ? citationSchema(ruleIds, findingSchema, growth.report)
-    : verdictFor(findingSchema, growth.report);
+  const aiPolicies = Object.entries(policySeverities ?? {})
+    .filter(([, level]) => level === 'ai_decision').map(([id]) => Number(id));
+  const judgeReport = { ...growth.report };
+  if (aiPolicies.length) {
+    judgeReport.policy_decisions = list(object({
+      policy_id: aiPolicies.length <= 250 ? { ...integer, enum: aiPolicies } : integer, severity,
+    }));
+  }
+  const judgeSchema = rules ? citationSchema(ruleIds, findingSchema, judgeReport)
+    : verdictFor(findingSchema, judgeReport);
   const verdict = await completeDecisions(agent, 'judge', 'policy judgment', {
     ...context, candidates, groups: grouped.groups,
     ...(Object.keys(growth.report).length ? { reviewer_reports: attempts.map(a => a.value.report) } : {}),
     allowed_rule_ids: ruleIds,
-    task: 'Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue.',
+    task: 'Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue.' +
+      (aiPolicies.length ? ' In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>.' : ''),
   }, judgeSchema, ids, output => [...output.accepted, ...output.rejected].map(group => group.members));
   const findings = verdict.accepted.map(decision => {
     const { identity, ...result } = decision.finding;
@@ -159,6 +194,7 @@ export async function orchestrate({ agent, policy, diff, locations, reference, j
     result.id = 'KX-' + result.fingerprint.slice(0, 20);
     return result;
   });
+  applyPolicyLevels(findings, policySeverities, verdict.policy_decisions);
   ensure(new Set(findings.map(x => x.id)).size === findings.length, 'Duplicate accepted finding identity.');
   // Keep public finding IDs and fingerprints under supervisor control. The editor only needs short references.
   const drafts = findings.map(({ fingerprint, ...finding }, index) => ({ ...finding, id: 'F' + (index + 1) }));
@@ -166,7 +202,7 @@ export async function orchestrate({ agent, policy, diff, locations, reference, j
   const edits = !drafts.length ? { comments: [], text: cleanSummary(report.coverage) } :
     await completeDecisions(agent, 'orchestrator', 'comment editing', {
       task: 'Edit one comment per accepted finding. Copy its short id exactly into comments[].id. In text, name the most important impact and fix in one sentence. Omit internal IDs, candidate counts and grouping decisions.',
-      findings: drafts, policy,
+      findings: drafts, ...guidance,
     }, editSchema, drafts.map(draft => draft.id), output => output.comments.map(comment => [comment.id]));
   const comments = new Map(edits.comments.map(({ id, ...text }) => [id, text]));
   const severities = ['critical', 'high', 'medium', 'low'];

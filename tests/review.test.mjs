@@ -145,6 +145,68 @@ test('the supervisor binds a frozen rule to its policy ID and preserves general 
   assert.equal(Object.hasOwn(result.findings[1], 'policy_id'), false);
   assert.equal(Object.hasOwn(result.findings[1], 'rule_id'), false);
 });
+const policyRules = ['KALUT-42-0123456789ABCDEF', 'KALUT-42-FEDCBA9876543210', 'KALUT-77-ABCDEF0123456789'];
+const frozenPolicy = '## Applicable policies\n' + policyRules.map(rule => '- **' + rule + '** Check saves.').join('\n');
+
+async function reviewLevels(policySeverities, decisions, secondRule = policyRules[1]) {
+  let edited;
+  const agent = async (name, input, output) => {
+    assert.deepEqual(input.policy_severities, policySeverities);
+    const response = await role(name, input);
+    if (name === 'judge') {
+      for (const [index, {finding}] of response.accepted.entries()) {
+        delete finding.policy_id;
+        finding.rule_id = index === 0 ? policyRules[0] : secondRule;
+        finding.severity = index === 0 ? 'high' : 'low';
+      }
+      if (decisions) {
+        assert.match(input.task, /one shared severity/);
+        response.policy_decisions = decisions;
+      } else {
+        assert.equal(output.properties.policy_decisions, undefined);
+      }
+    }
+    if (response.comments) edited = input.findings.map(f => f.severity);
+    return response;
+  };
+  const result = await orchestrate({agent,policy:frozenPolicy,policySeverities,diff:'',reference,job,schema});
+  assert.deepEqual(edited, result.findings.map(f => f.severity));
+  assert.equal(Object.hasOwn(result, 'policy_decisions'), false);
+  return result;
+}
+
+test('every fixed policy level overrides conflicting agent labels before editing and computing risk', async () => {
+  for (const level of ['suggestion', 'low', 'medium', 'high', 'critical']) {
+    const result = await reviewLevels({42:level});
+    assert.deepEqual(result.findings.map(f => f.severity), [level,level]);
+    assert.equal(result.summary.risk_level, level === 'suggestion' ? 'low' : level);
+    assert.equal(result.summary.status, ['high','critical'].includes(level) ? 'changes_requested' : 'commented');
+  }
+  const general = await reviewLevels({42:'suggestion'}, undefined, null);
+  assert.deepEqual(general.findings.map(f => f.severity), ['suggestion','low']);
+});
+
+test('one AI decision covers every accepted rule of a policy and is scoped to this review', async () => {
+  for (const level of ['suggestion','low','medium','high','critical']) {
+    const result = await reviewLevels({42:'ai_decision'}, [{policy_id:42,severity:level}]);
+    assert.deepEqual(result.findings.map(f => f.severity), [level,level]);
+  }
+  const result = await reviewLevels({42:'ai_decision',77:'ai_decision'},
+    [{policy_id:42,severity:'suggestion'},{policy_id:77,severity:'critical'}],policyRules[2]);
+  assert.deepEqual(result.findings.map(f => f.severity), ['suggestion','critical']);
+  assert.equal(result.summary.status, 'changes_requested');
+});
+
+test('the judge may only decide exactly once for AI policies with accepted findings', async () => {
+  const settings = {42:'ai_decision',77:'ai_decision'};
+  const choice = {policy_id:42,severity:'low'};
+  await assert.rejects(reviewLevels(settings, []), /Missing frozen or AI policy severity/);
+  await assert.rejects(reviewLevels(settings, [choice,choice]), /duplicate AI policy decision/);
+  await assert.rejects(reviewLevels(settings, [choice,{...choice,policy_id:77}]), /no accepted finding/);
+  const noFindings = await orchestrate({policy:frozenPolicy,policySeverities:settings,diff:'',reference,job,schema,
+    agent:async (name) => name === 'judge' ? {accepted:[],rejected:[],policy_decisions:[]} : {findings:[]}});
+  assert.equal(noFindings.summary.status, 'approved');
+});
 test('prepared secrets excluded and ambiguous writes resolved from a receipt', async () => {
   assert.equal(frozen({...reviewJob,system_prompt:job.correlation_key+'\n'+systemPrompt()}).policy.includes(job.correlation_key),false);
   const calls=[];
@@ -184,6 +246,7 @@ test('company config is loaded from protected base, CLI overrides role, private 
 test('repeat publication and stale events do not create duplicate comments', async () => {
   const result=await orchestrate({agent:role,policy,diff:'',reference,job,schema});
   Object.assign(result.findings[0], { rule_id:'KALUT-12-0123456789ABCDEF', change_origin:'pre_existing' });
+  result.findings[1].severity = 'suggestion';
   const notes=[]; let head=ev.head;
   const req=async(url,options) => {
     let data;
@@ -194,6 +257,8 @@ test('repeat publication and stale events do not create duplicate comments', asy
   };
   const env={GITHUB_REPOSITORY:'owner/repo',GITHUB_TOKEN:'test'};
   await publish(ev,result,env,req);await publish(ev,result,env,req);assert.equal(notes.length,2);
+  assert.ok(notes[0].body.includes('(High)'));
+  assert.ok(notes[1].body.includes('(Suggestions)'));
   assert.match(notes[0].body, /save.js:2 · Rule KALUT-12-0123456789ABCDEF · Pre-existing/);
   head='a'.repeat(40);await assert.rejects(publish(ev,result,env,req),/superseded/);assert.equal(notes.length,2);
 });
