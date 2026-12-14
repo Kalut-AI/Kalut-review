@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { relativeLocation } from '../src/growth.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { orchestrate } from '../src/contracts.mjs';
@@ -66,6 +67,19 @@ function review({ clean = false, mutate = () => {}, schema = contract, policy = 
   return orchestrate({ agent, policy, diff: 'synthetic', reference, job, schema, locations });
 }
 
+test('worker paths are portable for both findings and positive observations', async () => {
+  const result = await review({ mutate(verdict) {
+    verdict.accepted[0].finding.location.file = '/snapshot/summary.js';
+    verdict.positive_observations[0].location.file = '/snapshot/test.js';
+  } });
+  assert.equal(result.findings[0].location.file, 'summary.js');
+  assert.equal(result.positive_observations[0].location.file, 'test.js');
+  assert.match(result.positive_observations[0].reference, /^test\.js:/);
+  for (const file of ['../host', '/snapshot/../host', '/tmp/hidden', 'C:/temp', 'file\nline']) {
+    assert.throws(() => relativeLocation({file}), /repository-relative/);
+  }
+});
+
 test('only the supervisor annotates exact Git locations, preserving stable IDs and original evidence', async () => {
   const original = await review();
   for (const metadata of [{side:'head',old_file:null},{side:'base'},{side:'head',old_file:'previous.js'}]) {
@@ -117,6 +131,7 @@ test('three reviewer observations become one attributed finding with verified ev
 
 test('zero findings do not imply strengths and a positive leaves the risk unchanged', async () => {
   const clean = await review({ clean: true });
+  assert.equal(clean.summary.text, 'No issues reported. Review covered Failure-path testing. Review excluded Resource cleanup.');
   assert.deepEqual(clean.positive_observations, []);
   const observed = await review({ clean: true, mutate: v => v.positive_observations.push(positive) });
   assert.deepEqual(observed.summary, clean.summary);

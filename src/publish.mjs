@@ -34,9 +34,11 @@ export async function publish(event, result, env = process.env, request = fetch)
   }
   for (const f of result.findings) {
     const marker = '<!-- kalut-review:' + f.fingerprint + ' -->';
-    const location = f.location ? f.location.file + ':' + f.location.start_line : '';
+    const location = f.location ? f.location.file.replace(/^\/snapshot\//, '') + ':' + f.location.start_line : '';
     const safe = text => String(text).replaceAll('@','@\u200b');
-    const body = [marker, '**' + safe(f.title) + '** (' + f.severity + ')', safe(location),
+    const rule = f.rule_id && /^KALUT-\d+-[A-F0-9]{16}$/.test(f.rule_id) ? 'Rule ' + f.rule_id : '';
+    const origin = f.change_origin === 'pre_existing' ? 'Pre-existing' : f.change_origin === 'uncertain' ? 'Origin uncertain' : '';
+    const body = [marker, '**' + safe(f.title) + '** (' + f.severity + ')', [safe(location),rule,origin].filter(Boolean).join(' · '),
       safe(f.description), safe(f.recommendation), 'Reviewed commit ' + event.head].filter(Boolean).join('\n\n');
     const existing = previous.get(f.fingerprint);
     if (existing?.body === body) continue;

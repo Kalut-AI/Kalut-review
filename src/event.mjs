@@ -69,6 +69,17 @@ export async function pinnedDiff(base, head, signal) {
   return text;
 }
 
+// Partial hints could silently exclude applicable path-scoped policies.
+// Include both sides of renames. Keep large or nonportable sets unscoped.
+export async function policyPaths(base, head, signal) {
+  const { text } = await run('git', [...diffOptions, '--no-renames', '--name-only', '-z', base, head, '--'],
+    { signal, limit: 4 * 1024 * 1024 });
+  const paths = text.split('\0').filter(Boolean);
+  if (!paths.length || paths.length > 50 || paths.some(path =>
+    path.length > 200 || path.trim() !== path || /^.:\//u.test(path) || /[\p{Cc}\ufffd\\]/u.test(path))) return;
+  return paths;
+}
+
 // File identities come from the same pinned trees as the diff, never a worker.
 // NUL framing prevents tabs, spaces and newlines in paths from changing records.
 export async function changedLocations(base, head, signal) {

@@ -93,18 +93,33 @@ test('only the stage with invalid IDs retries, and edited comments keep their pu
   for (const finding of result.findings) assert.equal(finding.id, 'KX-' + finding.fingerprint.slice(0, 20));
 });
 
-test('an empty review completes with empty decisions and a summary', async () => {
+test('an empty review keeps the judge and skips empty grouping and editing calls', async () => {
+  const calls = [];
   const agent = async (name, input, outputSchema) => {
+    calls.push(name);
     if (name.startsWith('reviewer')) return { findings: [] };
     assert.deepEqual(input.required_ids, []);
     assert.equal(outputSchema.$defs.responseId.enum, undefined);
     assert.equal(input.correction, undefined);
-    if (name === 'judge') return { accepted: [], rejected: [] };
-    if (outputSchema.properties.groups) return { groups: [] };
-    return { text: 'No issues found.', comments: [] };
+    assert.equal(name, 'judge');
+    assert.deepEqual(input.groups, []);
+    return { accepted: [], rejected: [] };
   };
   const result = await orchestrate({agent, policy, diff:'', reference, job, schema});
   assert.equal(result.summary.status, 'approved');
+  assert.deepEqual(calls, ['reviewer1', 'reviewer2', 'reviewer3', 'judge']);
+  assert.equal(result.summary.text, 'No issues reported.');
+  assert.deepEqual(result.findings, []);
+});
+
+test('a fully rejected group has no comment editing call', async () => {
+  const agent = async (name, input) => {
+    if (name === 'judge') return { accepted: [], rejected: [{ members: input.required_ids, reason: 'Unreachable.' }] };
+    if (name === 'orchestrator') assert.ok(input.task.startsWith('Group'));
+    return role(name, input);
+  };
+  const result = await orchestrate({ agent, policy, diff: '', reference, job, schema });
+  assert.equal(result.summary.text, 'No issues reported.');
   assert.deepEqual(result.findings, []);
 });
 test('the supervisor binds a frozen rule to its policy ID and preserves general findings', async () => {
@@ -168,6 +183,7 @@ test('company config is loaded from protected base, CLI overrides role, private 
 });
 test('repeat publication and stale events do not create duplicate comments', async () => {
   const result=await orchestrate({agent:role,policy,diff:'',reference,job,schema});
+  Object.assign(result.findings[0], { rule_id:'KALUT-12-0123456789ABCDEF', change_origin:'pre_existing' });
   const notes=[]; let head=ev.head;
   const req=async(url,options) => {
     let data;
@@ -178,6 +194,7 @@ test('repeat publication and stale events do not create duplicate comments', asy
   };
   const env={GITHUB_REPOSITORY:'owner/repo',GITHUB_TOKEN:'test'};
   await publish(ev,result,env,req);await publish(ev,result,env,req);assert.equal(notes.length,2);
+  assert.match(notes[0].body, /save.js:2 · Rule KALUT-12-0123456789ABCDEF · Pre-existing/);
   head='a'.repeat(40);await assert.rejects(publish(ev,result,env,req),/superseded/);assert.equal(notes.length,2);
 });
 test('standalone CLI has no interactive command passthrough or implicit image downloads', () => {

@@ -115,13 +115,18 @@ test('grouping and editing both dispatch the frozen orchestrator settings to Cod
   const profiles = Object.fromEntries(roles.map(role => [role,{harness:'codex',codex:{model:'base'}}]));
   const workers = workerProfiles(profiles,bundle);
   const stages = [];
+  const comment = { title:'Check count', description:'All records are counted.', recommendation:'Filter before counting.' };
+  const finding = { ...comment, identity:'count', category:'correctness', severity:'medium', confidence:0.91,
+    policy_id:null, rule_id:null, evidence:['A closed record increases the open count.'],
+    location:{file:'counts.js',start_line:1,end_line:1} };
   const agent = async (role,context,schema) => {
-    if (role.startsWith('reviewer')) return {findings:[]};
-    if (role === 'judge') return {accepted:[],rejected:[]};
+    if (role.startsWith('reviewer')) return {findings:role === 'reviewer1' ? [finding] : []};
+    if (role === 'judge') return {accepted:[{members:context.required_ids,finding}],rejected:[]};
     const result = await executeRole({...workers[role],context,schema},home,async (_,args) => {
       const config = parse(await readFile(join(home,'config.toml'),'utf8'));
       stages.push([schema.properties.groups ? 'grouping' : 'editing',config.model,config.model_reasoning_effort]);
-      const output = schema.properties.groups ? {groups:[]} : {text:'No issues found.',comments:[]};
+      const output = schema.properties.groups ? {groups:[{members:context.required_ids,reason:'Single issue.'}]} :
+        {text:'A count includes closed records.',comments:[{...comment,id:context.required_ids[0]}]};
       await writeFile(args[args.indexOf('-o')+1],JSON.stringify(output));
       return {code:0,text:''};
     });
