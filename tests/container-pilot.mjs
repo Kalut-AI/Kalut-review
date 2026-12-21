@@ -47,13 +47,18 @@ const server=createServer(async(req,res)=>{
         assert.equal(msg.params.cursor,'next');
         const properties = structured ? {base_commit_sha:{type:'string'},source_repository_url:{type:'string'},changed_paths:{type:'array'}} : {};
         const catalog = [{name:'prepare_merge_request_review',inputSchema:{type:'object',properties}}];
-        if (structured) catalog.push({name:'update_review_progress',inputSchema:{type:'object'}});
+        if (structured) catalog.push({name:'update_review_progress',inputSchema:{type:'object'}},
+          {name:'check_guidance_receipt',inputSchema:{type:'object'}});
         return rpc({tools:catalog});
       }
       const {name,arguments:args}=msg.params;tools.push(name);
       let data={};
       assert.ok(!JSON.stringify(args).includes('secret-only-in-diff'));
       if(name==='kalut_status') data={project_id:15,ready_policy_count:1};
+      if (name === 'check_guidance_receipt') {
+        assert.deepEqual(args, {head_sha:head, paths:git('diff','--name-only',ancestor,head).split('\n')});
+        data={mode:'enforced',verified:true,reason:'verified',project_id:15,head_sha:head};
+      }
       if (name === 'update_review_progress') {
         assert.equal(args.correlation_key, 'private-kalut-correlation');
         assert.equal(args.review_run_id, 17);
@@ -185,5 +190,7 @@ try{
   assert.equal(result.findings.length,1);assert.match(result.findings[0].id,/^KX-[a-f0-9]{20}$/);
   assert.equal(groupingCalls,2);assert.equal(models.filter(m=>m==='fixture-judge').length,1);assert.equal(models.length,7);
   assert.equal(tools.filter(t=>t==='submit_merge_request_review').length,1);
+  assert.equal(tools.includes('check_guidance_receipt'),structured);
+  if (structured) assert.ok(tools.indexOf('check_guidance_receipt')<tools.indexOf('prepare_merge_request_review'));
   assert.deepEqual(progress, structured ? [[1,'reviewing'],[2,'validating'],[3,'ready_to_submit']] : []);
 }finally{server.closeAllConnections();server.close();await rm(workspace,{recursive:true,force:true});}

@@ -1,7 +1,10 @@
+import { initAgent } from './init.mjs';
+import { runGovernance } from './governance.mjs';
 import { runPersonal } from './personal.mjs';
 import { runRole } from './role-result.mjs';
 import { parseArgs } from 'node:util';
 import { readFile, mkdir, lstat, writeFile } from 'node:fs/promises';
+import { checkHeadGuidance } from './ci-governance.mjs';
 import { connect, frozen, receipt, submit } from './mcp.mjs';
 import { workers } from './docker.mjs';
 import { nativeWorkers as apiWorkers } from './native.mjs';
@@ -16,9 +19,17 @@ import { ensure, release, ReviewError, roles } from './common.mjs';
 export const help = `Kalut review ${release}
 Usage: kalut-review [review] [--runtime api|native|docker] [--no-comments]
        kalut-review init [--runtime api|native|docker]
+       kalut init --project ID --client codex|claude|cursor|generic [--minimum-mode MODE]
+       kalut start --project ID [--client codex|claude|cursor|generic]
+       kalut handoff --project ID [--task TASK_ID]
        kalut-review verify
        kalut-review --version
        kalut context|check --project ID [--area AREA] [--change-type TYPE] [--path FILE]... [--json]
+
+Use init --project for agent guidance. Codex and Claude Code support hooks.
+--minimum-mode sets a local hook floor (advisory, automatic, required or enforced).
+For instruction-only clients run start before edits. Run handoff after the commit.
+Provide KALUT_PERSONAL_TOKEN via the trusted environment for personal guidance.
 
 Review a GitHub pull_request or GitLab merge_request_event. Run init on the target
 branch, commit .kalut/config.toml, then use verify to check the committed settings.
@@ -84,11 +95,13 @@ export function workerProfiles(profiles, bundle) {
 export async function supervise({ mcp, ev, prepared, review, signal, comments, selections = {} }) {
   // A saved preparation bypasses prepare, so verify permission before spending
   // model budget. Completed receipts only need the normal status read.
-  await mcp.call('kalut_status', {}, { requireReview: prepared?.status !== 'completed' });
+  const statusInfo = await mcp.call('kalut_status', {}, { requireReview: prepared?.status !== 'completed' });
   const metadata = { ...ev.metadata };
   if (Object.keys(selections).length) metadata.agent_settings = selections;
+  // Discover the gate even when resuming a saved or completed job.
+  const fields = (!prepared || 'governanceSupported' in mcp)
+    ? await mcp.preparationFields?.(signal) ?? {} : {};
   if (!prepared) {
-    const fields = await mcp.preparationFields?.(signal) ?? {};
     if (Object.hasOwn(fields, 'base_commit_sha')) metadata.base_commit_sha = await comparisonBase(ev, signal);
     if (Object.hasOwn(fields, 'changed_paths')) {
       const paths = await policyPaths(metadata.base_commit_sha ?? await comparisonBase(ev, signal), ev.head, signal);
@@ -97,6 +110,14 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
     if (ev.sourceRepository && Object.hasOwn(fields, 'source_repository_url')) {
       metadata.source_repository_url = ev.sourceRepository;
     }
+  }
+  if (mcp.governanceSupported) {
+    const paths = Object.hasOwn(fields, 'changed_paths') && !prepared
+      ? metadata.changed_paths : await policyPaths(await comparisonBase(ev, signal), ev.head, signal);
+    await checkHeadGuidance(mcp, statusInfo.project_id, ev.head, paths);
+  } else {
+    ensure(process.env.KALUT_REQUIRE_GUIDANCE !== 'true',
+      'This trusted runner requires a Kalut Core with guidance receipts enabled.', 'context_unavailable');
   }
   const job = prepared || await mcp.call('prepare_merge_request_review', metadata);
   const id = job.review_job_id;
@@ -180,6 +201,9 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
 
 export async function main(argv) {
   const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'review';
+  if (['start','hook','handoff'].includes(command)) return runGovernance(command,argv.slice(1));
+  if (command === 'init' && argv.some(arg => /^--(?:client|project|minimum-mode)(?:=|$)/.test(arg)))
+    return initAgent(argv.slice(1));
   if (['context','check'].includes(command)) return runPersonal(command,argv.slice(1));
   ensure(['init','verify','review'].includes(command), 'Use init, verify or review. See --help.');
   const {values} = parseArgs({ args:argv[0] === command ? argv.slice(1) : argv, options: {

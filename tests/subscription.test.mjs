@@ -23,6 +23,7 @@ test('CI checks a subscription before new and saved work while completed reports
     if (msg.method === 'initialize') return reply({ protocolVersion: msg.params.protocolVersion,
       capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } });
     if (msg.method.startsWith('notifications/')) return res.writeHead(202).end();
+    if (msg.method === 'tools/list') return reply({tools:[{name:'get_review_status',inputSchema:{type:'object'}}]});
     const { name, _meta } = msg.params;
     calls.push(name);
     const blocked = _meta?.['kalut.ai/requireReview'] === true;

@@ -133,16 +133,21 @@ export async function preflight(plan, base, current, execute = isolated) {
   return { project_id:plan.project_id, bundle_id:plan.bundle_id, results, missing_required:plan.missing_required, truncated:plan.truncated, code };
 }
 
-export async function personal(command, args, env = process.env, open = connect) {
-  const {values} = parseArgs({args,options:{ project:{type:'string'},area:{type:'string'},
-    'change-type':{type:'string'},path:{type:'string',multiple:true},json:{type:'boolean'} }});
-  const base = env.KALUT_TRUSTED_BASE;
-  const task = await taskArgs(values,base);
+export function personalAccess(env) {
   const endpoint = new URL(env.KALUT_MCP_URL || 'https://api.kalut.tech/mcp');
   ensure(!endpoint.username && !endpoint.password && (endpoint.protocol === 'https:' ||
     (endpoint.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname))), 'Use a trusted HTTPS MCP endpoint.');
   const token = env.KALUT_PERSONAL_TOKEN;
   ensure(token && token !== env.KALUT_PROJECT_SECRET, 'Set KALUT_PERSONAL_TOKEN to a personal OAuth access token.');
+  return { endpoint, token };
+}
+
+export async function personal(command, args, env = process.env, open = connect) {
+  const {values} = parseArgs({args,options:{ project:{type:'string'},area:{type:'string'},
+    'change-type':{type:'string'},path:{type:'string',multiple:true},json:{type:'boolean'} }});
+  const base = env.KALUT_TRUSTED_BASE;
+  const task = await taskArgs(values,base);
+  const {endpoint,token} = personalAccess(env);
   const client = await open(endpoint.href,token);
   try {
     const context = await client.call('get_task_context',task);
