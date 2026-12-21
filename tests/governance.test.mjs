@@ -33,7 +33,7 @@ function setup(t, mode='required') {
   const behavior = {mode,bundle:'b_' + 'a'.repeat(64)};
   const io = {home,env:{KALUT_PERSONAL_TOKEN:'personal-secret'},open:async (url,token,{signal})=>{
     assert.equal(url,'https://api.kalut.tech/mcp');
-    assert.equal(token,'personal-secret');
+    assert.equal(token,io.env.KALUT_PERSONAL_TOKEN);
     assert.ok(signal instanceof AbortSignal);
     if (behavior.offline) throw Error('network detail');
     return {
@@ -41,7 +41,7 @@ function setup(t, mode='required') {
         calls.push({name,args});
         const common = {project_id:42,contract_version:1,bundle_id:behavior.bundle,missing_required:[]};
         switch(name) {
-          case 'get_my_context':return {tools:['get_task_context','get_governance_mode']};
+          case 'get_my_context':return {company_id:1,account_type:'user',user_id:behavior.actor ?? 1,tools:['get_task_context','get_governance_mode']};
           case 'get_governance_mode':return {project_id:42,mode:behavior.mode};
           case 'get_task_context':
             if (behavior.unavailable) throw Error('customer details');
@@ -149,6 +149,20 @@ test('revalidates older guidance, renews expired context and stops the first too
   assert.equal(new Set(tasks).size,1);
 });
 
+test('a renewed credential can only bind receipts belonging to its authenticated account',async t=>{
+  const {io,start,handoff,behavior,calls} = setup(t);
+  const first = await start();
+  commit();
+  io.env.KALUT_PERSONAL_TOKEN='other-person';
+  behavior.actor=2;
+  await assert.rejects(handoff(first.task_id),/No matching/);
+  assert.equal(calls.at(-1).name,'get_my_context');
+  io.env.KALUT_PERSONAL_TOKEN='renewed';
+  behavior.actor=1;
+  const linked=await handoff(first.task_id);
+  assert.equal(linked.task_id,first.task_id);
+});
+
 test('parallel hooks share a single task receipt', async t=>{
   const {hook,calls} = setup(t);
   const first = await Promise.all([hook('PreToolUse'),hook('PreToolUse')]);
@@ -211,7 +225,7 @@ test('standalone CLI delivers MCP guidance on stdin and binds via personal OAuth
     const data = {project_id:42,contract_version:1,bundle_id:'b_' + 'a'.repeat(64),missing_required:[]};
     const args = params.arguments;
     const replies = {
-      get_my_context:{tools:['get_governance_mode','get_task_context','get_verification_plan']},
+      get_my_context:{company_id:1,account_type:'company',user_id:null,tools:['get_governance_mode','get_task_context','get_verification_plan']},
       get_governance_mode:{mode:'enforced',project_id:42},
       get_task_context:{...data,mode:'enforced',receipt_id:receipt,task_id:args?.task_id,
         expires_at:new Date(Date.now()+3600000).toISOString(),mandatory_rules:[{text:'Boundary tests'}],lessons:[]},

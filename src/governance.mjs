@@ -36,16 +36,17 @@ async function currentHead() {
 }
 
 // State contains a receipt reference and task metadata only. Its namespace is
-// scoped to this checkout, endpoint, project and credential. Never read config
+// scoped to this checkout, endpoint and project. Only a validated actor can
+// link its receipts. The hook cache is also keyed by credential. Never read config
 // from a checkout to determine where the bearer token or local state should go.
-async function directory(home, project, endpoint, token) {
+async function directory(home, project, endpoint) {
   const repo = await git(['rev-parse','--show-toplevel']);
   ensure(!repo.code, 'Run from a trusted Git worktree.');
   const root = await realpath(repo.text.trimEnd());
   const parent = join(await realpath(home),'.kalut-governance');
   const rel = relative(root,parent);
   ensure(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep), 'Keep guidance state outside the worktree.');
-  const dir = join(parent,hash([root,endpoint.href,project,token]));
+  const dir = join(parent,hash([root,endpoint.href,project]));
   for (const path of [parent,dir]) {
     try { await mkdir(path,{mode:0o700}); } catch(e) { if (e.code !== 'EEXIST') throw e; }
     const info = await lstat(path);
@@ -139,7 +140,7 @@ function valid(reply, scope, bundle) {
     Array.isArray(reply.missing_required) && !reply.missing_required.length;
 }
 
-async function bind(dir, task, scope, client) {
+async function bind(dir, task, scope, client, actor) {
   const head = await currentHead();
   ensure(head, 'Commit your changes before handoff.');
   const candidates = [];
@@ -147,7 +148,7 @@ async function bind(dir, task, scope, client) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
     const file = join(dir,name);
     const state = await load(file);
-    if (!state?.task_id || state.expires <= Date.now() || state.base === head ||
+    if (!state?.task_id || state.actor !== actor || state.expires <= Date.now() || state.base === head ||
         (task && task !== state.task_id)) continue;
     candidates.push({file,id:state.task_id});
   }
@@ -156,7 +157,7 @@ async function bind(dir, task, scope, client) {
     : 'No matching current receipt. Start the task before editing and commit before handoff.');
   const {file,id} = candidates[0];
   return locked(file,async state => {
-    ensure(state?.task_id === id && state.expires > Date.now() && head !== state.base &&
+    ensure(state?.task_id === id && state.actor === actor && state.expires > Date.now() && head !== state.base &&
       (!state.base || !(await git(['merge-base','--is-ancestor',state.base,head])).code),
     'The task must precede this commit on the same history.');
     const plan = await client.call('get_verification_plan',{...scope,task_id:id,
@@ -174,24 +175,29 @@ export async function govern(command,opt,input,{env=process.env,home=homedir(),o
   const tool = event === 'PreToolUse';
   const scope = {project_id:project,path_scope:'omitted'};
   const started = performance.timeOrigin + performance.now();
-  let mode, mcp;
+  let mode, mcp, actor;
   try {
     const key = command === 'hook' ? hookKey(opt,input) : nonce();
     if (tool && ['Read','Glob','Grep'].includes(input.tool_name)) return {};
     const {endpoint,token} = personalAccess(env);
-    const dir = await directory(home,project,endpoint,token);
+    const dir = await directory(home,project,endpoint);
     if (!tool && command !== 'handoff') await prune(dir);
     const connectPersonal = async () => {
       mcp = await open(endpoint.href,token,{signal:AbortSignal.timeout(14000)});
       const me = await mcp.call('get_my_context',{});
       ensure(Array.isArray(me?.tools) && me.tools.includes('get_task_context') && me.tools.includes('get_governance_mode'),
         'The connected personal account must have access to Kalut governance.');
+      ensure(Number.isSafeInteger(me.company_id) && me.company_id > 0 &&
+        ((me.account_type === 'company' && me.user_id == null) ||
+          (me.account_type === 'user' && Number.isSafeInteger(me.user_id) && me.user_id > 0)),
+      'Invalid personal agent identity.');
+      actor = hash([me.company_id, me.account_type, me.user_id]);
     };
     if (command === 'handoff') {
       await connectPersonal();
-      return await bind(dir,opt.task,scope,mcp);
+      return await bind(dir,opt.task,scope,mcp,actor);
     }
-    const file = join(dir,key + '.json');
+    const file = join(dir,hash([key,token]) + '.json');
     return await locked(file,async previous => {
       const now = Date.now();
       // Older clients lack a prompt/turn ID. Invalidate any previous turn
@@ -229,7 +235,7 @@ export async function govern(command,opt,input,{env=process.env,home=homedir(),o
       const text = guidance(output,task);
       await save(file,{task_id:task,mode,checked:now,base,
         ...(tool && strict(mode) ? {blockedAt:performance.timeOrigin + performance.now()} : {}),expires:Date.parse(output.expires_at),
-        receipt_id:output.receipt_id,bundle_id:output.bundle_id});
+        actor,receipt_id:output.receipt_id,bundle_id:output.bundle_id});
       if (command === 'start') return {project_id:project,task_id:task,mode,guidance:text};
       return reply(event,text,strict(mode));
     });
