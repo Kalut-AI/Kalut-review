@@ -14,21 +14,29 @@ function rejection(name, data) {
   const code = data?.error?.code ?? data?.code;
   if (code === 'plan_required') return new ReviewError(
     'CI reviews require an active Kalut subscription. Ask your company administrator to select or renew a plan in Settings → Billing. Existing reports remain available.', code);
+  if (code === 'guidance_receipt_required') return new ReviewError(
+    'This commit needs a current Kalut guidance receipt. Run kalut handoff for the task before retrying CI.', 'context_unavailable');
   if (code === 'seat_required') return new ReviewError(
     'Ask your company administrator to assign you a Kalut seat before starting review work.', code);
   const detail = reviewErrorCodes.has(code) ? ' (' + code + ')' : '';
   return new ReviewError('Kalut rejected ' + name + detail + '.', 'output_validation_failed');
 }
-export async function connect(url, token) {
+export async function connect(url, token, {signal: connectionSignal} = {}) {
   ensure(token, 'Set KALUT_PROJECT_SECRET.');
   const client = new Client({ name: 'kalut-review', version: release });
   const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { Authorization: 'Bearer ' + token }, redirect: 'error' },
+    requestInit: { signal: connectionSignal, headers: { Authorization: 'Bearer ' + token }, redirect: 'error' },
   });
-  await client.connect(transport);
+  try { await client.connect(transport, {signal: connectionSignal}); }
+  catch (error) {
+    await client.close().catch(() => {});
+    throw error;
+  }
   let progressSupported = false;
+  let governanceSupported = false;
   return {
     get progressSupported() { return progressSupported; },
+    get governanceSupported() { return governanceSupported; },
     async preparationFields(signal) {
       // Inspect the input contract without changing how the SDK handles
       // legacy text-only replies on subsequent tool calls.
@@ -43,10 +51,12 @@ export async function connect(url, token) {
           if (error.code === ErrorCode.MethodNotFound) return {};
           throw error;
         }
+        governanceSupported ||= result.tools.some(item => item.name === 'check_guidance_receipt');
         progressSupported ||= result.tools.some(item => item.name === 'update_review_progress');
         const tool = result.tools.find(item => item.name === 'prepare_merge_request_review');
         if (tool) fields = tool.inputSchema.properties ?? {};
-        if (!result.nextCursor || (fields && progressSupported)) break;
+        if (!result.nextCursor) break;
+        ensure(page < 7 && result.nextCursor !== cursor, 'Incomplete Kalut tool list.');
         cursor = result.nextCursor;
       }
       return fields ?? {};
@@ -54,7 +64,7 @@ export async function connect(url, token) {
     async call(name, args = {}, { requireReview = false } = {}) {
       const params = { name, arguments: args };
       if (requireReview) params._meta = { 'kalut.ai/requireReview': true };
-      const response = await client.callTool(params, undefined, { timeout: name === 'update_review_progress' ? 5000 : 30000 });
+      const response = await client.callTool(params, undefined, { signal: connectionSignal, timeout: name === 'update_review_progress' ? 5000 : 30000 });
       let data = response.structuredContent;
       if (data == null) {
         const text = response.content.find(item => item.type === 'text')?.text;

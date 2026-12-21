@@ -17,7 +17,7 @@ On GitHub.com, the pinned reusable workflow supports two ways to deliver Kalut. 
 - **Bundled** (default) works on Linux, macOS and Windows. GitHub fetches the action from the same revision as the workflow. Its JavaScript dependencies are included. You need Git and Bash, which are available on GitHub-hosted runners. You can omit `distribution` and keep your existing `runner_label` and `runtime`.
 - **Preinstalled** runs on a dedicated Linux x86-64 or ARM64 runner. Follow the [runner image guide](runner-image/README.md) to verify and preload the image on each host, then use the [preinstalled example](examples/github-preinstalled.yml). A fresh, one-job container runs the CLI already in the image. Each job still fetches the checkout action and your Git history. It uses `runtime: api`. Runner labels route jobs, so restrict access to trusted private repositories and workflows separately.
 
-Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.5.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
+Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.7.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
 
 ### Reading reports after a plan expires
 
@@ -202,9 +202,46 @@ Run `npm test` after installing the development dependencies. With both stock CL
 
 After changing the CLI or its dependencies, run `npm ci --ignore-scripts` followed by `npm run bundle` from the repository root. Commit the regenerated `action/review.mjs` and license notices. CI checks that a clean build produces identical files and runs `node tests/container-pilot.mjs --action` before installing any dependencies.
 
+### Agent governance (v0.7.0)
+
+A personal MCP connection makes tools available. Install the CLI on the trusted host and run one of these commands at the repository root to give a coding client access to project guidance. Substitute the numeric ID shown in Kalut.
+
+```sh
+kalut init --project 42 --client codex
+kalut init --project 42 --client claude
+```
+
+Run only the command for each client you use. Review the changes before committing. Codex uses `.codex/hooks.json` and `AGENTS.md`. Claude Code uses `.claude/settings.json` and `CLAUDE.md`. Enable the hook configuration in the client, review the commands and grant trust when prompted. In Codex, check each entry in `/hooks`. An untrusted hook cannot deliver guidance. Keep the CLI on a trusted PATH. The hook process needs a separate sign-in even when your editor is connected. For self-hosted installations set `KALUT_MCP_URL` to the trusted HTTPS endpoint ending in `/mcp` before login.
+
+On macOS or Linux, run `kalut login`. Open the printed link on this computer and approve your account in the browser within five minutes. Login stores the credential for this endpoint in a private file in `~/.kalut-oauth` for up to one hour. Sign in again when it expires. Run `kalut logout` to remove the local credential for that endpoint. This leaves other clients and already issued tokens unaffected. Windows, CI and environments with a project credential do not load that cache. To supply an explicit personal OAuth access token use `KALUT_PERSONAL_TOKEN` in a trusted environment. It takes precedence over the local login. Never commit tokens or distribute a project secret to developers.
+
+Choose the company default or a project override under **Knowledge base → Agent governance**. A project can inherit changes to the company default. Only installed, enabled clients receive hooks.
+
+| Mode | Effect |
+| --- | --- |
+| Advisory (default) | Remind the agent to fetch guidance. Existing projects keep this behavior. |
+| Automatic | Fetch guidance on prompts and subagent starts. Warn when guidance is unavailable under this known mode. |
+| Required | Also deny supported tool calls when the client cannot confirm required guidance. A first tool attempt that needs new guidance can be denied for replanning. |
+| Enforced | Also require a valid receipt for the exact commit in Kalut review preparation and the updated CI runner. |
+
+For managed clients, `--minimum-mode required` sets a local floor during setup. If the hook cannot establish the mode it denies supported tool actions. The hook requests project-wide guidance, sends no prompt or file contents, and briefly caches a successful check for up to one minute. Keep command execution and all other write paths under administrative control if you require guarantees about the first edit. Disabled hooks, clients that skip events and unobserved writes cannot be detected by a receipt alone.
+
+Use `--client cursor` or `--client generic` for instructions only. In an instruction-only client or an advisory project run the first command **before editing**. Clients that received a task ID from a hook can skip it. After committing on the same checkout, run the second command with the task ID from the initial guidance.
+
+```sh
+kalut start --project 42 --client generic
+kalut handoff --project 42 --task TASK_ID
+```
+
+The task must precede the new commit. Keep the same account and working tree through handoff. Renew an expired personal token in the trusted environment. A different account cannot link your receipt. The CLI stores receipt metadata outside the checkout under `~/.kalut-governance`. Handoff binds one receipt to one commit and returns a verification plan. Run the mapped checks separately. If the guidance expires, changes or becomes incomplete, refresh guidance, review the affected work again and commit the reviewed revision before another handoff. Receipts expire an hour after issuance.
+
+Upgrade both Core and the trusted review workflow before switching to Enforced. The runner discovers `check_guidance_receipt` and checks the actual PR or MR head, including resumed jobs. It supplies changed paths from pinned Git trees when the complete list is safe and within limits. The optional trusted CI environment setting `KALUT_REQUIRE_GUIDANCE=true` also blocks an unavailable tool or any unverified head. Protect the workflow and require its successful status for merges. Rerunning CI with a saved job also checks the current receipt and requires an active review plan. Previously completed reports remain readable through the dashboard. A skipped job cannot enforce a check. Verify the rule with both a missing and a valid receipt.
+
+The dashboard compares observed commits in CI and counts receipt requests, linked tasks and verified tasks by client label. A verified receipt shows that guidance was issued and linked to the checked commit. It cannot attest that an agent followed the guidance, that all edits occurred after delivery, or that any test passed.
+
 ### Personal task guidance and local checks (v0.6.0)
 
-Use a personal OAuth access token for the Kalut MCP server in `KALUT_PERSONAL_TOKEN`. Set `KALUT_MCP_URL` in the trusted environment for self-hosted Core. The project review secret cannot sign in here. If your agent already manages OAuth, call `get_task_context` and `get_verification_plan` directly in the agent instead of copying its token.
+Use `kalut login` or provide a personal OAuth access token for the Kalut MCP server in `KALUT_PERSONAL_TOKEN`. Set `KALUT_MCP_URL` in the trusted environment for self-hosted Core. The project review secret cannot sign in here. If your agent already manages OAuth, call `get_task_context` and `get_verification_plan` directly in the agent instead of copying its token.
 
 ```sh
 kalut context --project 42 --area checkout --change-type fix --path src/pricing.js --json
