@@ -1,3 +1,4 @@
+import { login } from './login.mjs';
 import { initAgent } from './init.mjs';
 import { runGovernance } from './governance.mjs';
 import { runPersonal } from './personal.mjs';
@@ -20,6 +21,7 @@ export const help = `Kalut review ${release}
 Usage: kalut-review [review] [--runtime api|native|docker] [--no-comments]
        kalut-review init [--runtime api|native|docker]
        kalut init --project ID --client codex|claude|cursor|generic [--minimum-mode MODE]
+       kalut login|logout
        kalut start --project ID [--client codex|claude|cursor|generic]
        kalut handoff --project ID [--task TASK_ID]
        kalut-review verify
@@ -29,7 +31,7 @@ Usage: kalut-review [review] [--runtime api|native|docker] [--no-comments]
 Use init --project for agent guidance. Codex and Claude Code support hooks.
 --minimum-mode sets a local hook floor (advisory, automatic, required or enforced).
 For instruction-only clients run start before edits. Run handoff after the commit.
-Provide KALUT_PERSONAL_TOKEN via the trusted environment for personal guidance.
+Run kalut login on macOS or Linux, or set KALUT_PERSONAL_TOKEN in a trusted environment.
 
 Review a GitHub pull_request or GitLab merge_request_event. Run init on the target
 branch, commit .kalut/config.toml, then use verify to check the committed settings.
@@ -201,6 +203,7 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
 
 export async function main(argv) {
   const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'review';
+  if (['login','logout'].includes(command)) return login(command,argv.slice(1));
   if (['start','hook','handoff'].includes(command)) return runGovernance(command,argv.slice(1));
   if (command === 'init' && argv.some(arg => /^--(?:client|project|minimum-mode)(?:=|$)/.test(arg)))
     return initAgent(argv.slice(1));

@@ -1,3 +1,4 @@
+import { cachedToken, personalEndpoint } from './login.mjs';
 import { parseArgs, isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
@@ -133,12 +134,10 @@ export async function preflight(plan, base, current, execute = isolated) {
   return { project_id:plan.project_id, bundle_id:plan.bundle_id, results, missing_required:plan.missing_required, truncated:plan.truncated, code };
 }
 
-export function personalAccess(env) {
-  const endpoint = new URL(env.KALUT_MCP_URL || 'https://api.kalut.tech/mcp');
-  ensure(!endpoint.username && !endpoint.password && (endpoint.protocol === 'https:' ||
-    (endpoint.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname))), 'Use a trusted HTTPS MCP endpoint.');
-  const token = env.KALUT_PERSONAL_TOKEN;
-  ensure(token && token !== env.KALUT_PROJECT_SECRET, 'Set KALUT_PERSONAL_TOKEN to a personal OAuth access token.');
+export async function personalAccess(env,home) {
+  const endpoint = personalEndpoint(env);
+  const token = env.KALUT_PERSONAL_TOKEN ?? await cachedToken(endpoint,env,home);
+  ensure(token && token !== env.KALUT_PROJECT_SECRET, 'Run kalut login or set KALUT_PERSONAL_TOKEN to a personal OAuth access token.');
   return { endpoint, token };
 }
 
@@ -147,7 +146,7 @@ export async function personal(command, args, env = process.env, open = connect)
     'change-type':{type:'string'},path:{type:'string',multiple:true},json:{type:'boolean'} }});
   const base = env.KALUT_TRUSTED_BASE;
   const task = await taskArgs(values,base);
-  const {endpoint,token} = personalAccess(env);
+  const {endpoint,token} = await personalAccess(env);
   const client = await open(endpoint.href,token);
   try {
     const context = await client.call('get_task_context',task);

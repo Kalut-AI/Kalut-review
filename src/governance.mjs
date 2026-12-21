@@ -13,7 +13,7 @@ const commit = x => typeof x === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.t
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const nonce = () => randomBytes(32).toString('hex');
 const strict = mode => mode !== 'advisory' && mode !== 'automatic'; // Unknown mode is also blocking.
-const warning = 'Kalut could not confirm guidance. Check the personal OAuth token, project access and connection, then retry.';
+const warning = 'Kalut could not confirm guidance. Run kalut login or check the personal OAuth token, project access and connection, then retry.';
 const reply = (event, message, block = false) => ({
   hookSpecificOutput:{ hookEventName:event, additionalContext:message,
     ...(block && event === 'PreToolUse' ? {permissionDecision:'deny',permissionDecisionReason:message} : {}) },
@@ -179,7 +179,7 @@ export async function govern(command,opt,input,{env=process.env,home=homedir(),o
   try {
     const key = command === 'hook' ? hookKey(opt,input) : nonce();
     if (tool && ['Read','Glob','Grep'].includes(input.tool_name)) return {};
-    const {endpoint,token} = personalAccess(env);
+    const {endpoint,token} = await personalAccess(env,home);
     const dir = await directory(home,project,endpoint);
     if (!tool && command !== 'handoff') await prune(dir);
     const connectPersonal = async () => {

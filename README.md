@@ -211,7 +211,9 @@ kalut init --project 42 --client codex
 kalut init --project 42 --client claude
 ```
 
-Run only the command for each client you use. Review the changes before committing. Codex uses `.codex/hooks.json` and `AGENTS.md`. Claude Code uses `.claude/settings.json` and `CLAUDE.md`. Enable the hook configuration in the client, review the commands and grant trust when prompted. In Codex, check each entry in `/hooks`. An untrusted hook cannot deliver guidance. Keep the CLI on a trusted PATH and supply a personal OAuth access token to its process through `KALUT_PERSONAL_TOKEN`. Set `KALUT_MCP_URL` for self-hosted installations. The hook process needs its own token even if your editor already has a signed-in MCP session. Never commit tokens or distribute a project secret to developers.
+Run only the command for each client you use. Review the changes before committing. Codex uses `.codex/hooks.json` and `AGENTS.md`. Claude Code uses `.claude/settings.json` and `CLAUDE.md`. Enable the hook configuration in the client, review the commands and grant trust when prompted. In Codex, check each entry in `/hooks`. An untrusted hook cannot deliver guidance. Keep the CLI on a trusted PATH. The hook process needs a separate sign-in even when your editor is connected. For self-hosted installations set `KALUT_MCP_URL` to the trusted HTTPS endpoint ending in `/mcp` before login.
+
+On macOS or Linux, run `kalut login`. Open the printed link on this computer and approve your account in the browser within five minutes. Login stores the credential for this endpoint in a private file in `~/.kalut-oauth` for up to one hour. Sign in again when it expires. Run `kalut logout` to remove the local credential for that endpoint. This leaves other clients and already issued tokens unaffected. Windows, CI and environments with a project credential do not load that cache. To supply an explicit personal OAuth access token use `KALUT_PERSONAL_TOKEN` in a trusted environment. It takes precedence over the local login. Never commit tokens or distribute a project secret to developers.
 
 Choose the company default or a project override under **Knowledge base → Agent governance**. A project can inherit changes to the company default. Only installed, enabled clients receive hooks.
 
@@ -239,7 +241,7 @@ The dashboard compares observed commits in CI and counts receipt requests, linke
 
 ### Personal task guidance and local checks (v0.6.0)
 
-Use a personal OAuth access token for the Kalut MCP server in `KALUT_PERSONAL_TOKEN`. Set `KALUT_MCP_URL` in the trusted environment for self-hosted Core. The project review secret cannot sign in here. If your agent already manages OAuth, call `get_task_context` and `get_verification_plan` directly in the agent instead of copying its token.
+Use `kalut login` or provide a personal OAuth access token for the Kalut MCP server in `KALUT_PERSONAL_TOKEN`. Set `KALUT_MCP_URL` in the trusted environment for self-hosted Core. The project review secret cannot sign in here. If your agent already manages OAuth, call `get_task_context` and `get_verification_plan` directly in the agent instead of copying its token.
 
 ```sh
 kalut context --project 42 --area checkout --change-type fix --path src/pricing.js --json

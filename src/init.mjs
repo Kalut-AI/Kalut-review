@@ -136,6 +136,6 @@ export async function initAgent(args) {
   console.log('Review ' + targets.map(([name])=>name).join(' and ') + '. ' + (targets.length === 2
     ? 'Install kalut on a trusted PATH. Review and trust these hooks in your client and restart it. If Kalut cannot determine the mode, the hook denies supported edit and shell calls.'
     : 'Instructions only. This client must explicitly start each task.') +
-    ' Provide KALUT_PERSONAL_TOKEN through the trusted environment.');
+    ' Run kalut login on macOS or Linux, or supply KALUT_PERSONAL_TOKEN through the trusted environment.');
   return 0;
 }
