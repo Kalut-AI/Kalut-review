@@ -1,3 +1,4 @@
+import { runPersonal } from './personal.mjs';
 import { runRole } from './role-result.mjs';
 import { parseArgs } from 'node:util';
 import { readFile, mkdir, lstat, writeFile } from 'node:fs/promises';
@@ -17,6 +18,7 @@ Usage: kalut-review [review] [--runtime api|native|docker] [--no-comments]
        kalut-review init [--runtime api|native|docker]
        kalut-review verify
        kalut-review --version
+       kalut context|check --project ID [--area AREA] [--change-type TYPE] [--path FILE]... [--json]
 
 Review a GitHub pull_request or GitLab merge_request_event. Run init on the target
 branch, commit .kalut/config.toml, then use verify to check the committed settings.
@@ -178,6 +180,7 @@ export async function supervise({ mcp, ev, prepared, review, signal, comments, s
 
 export async function main(argv) {
   const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'review';
+  if (['context','check'].includes(command)) return runPersonal(command,argv.slice(1));
   ensure(['init','verify','review'].includes(command), 'Use init, verify or review. See --help.');
   const {values} = parseArgs({ args:argv[0] === command ? argv.slice(1) : argv, options: {
     runtime:{type:'string'}, version:{type:'boolean'},
