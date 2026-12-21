@@ -201,3 +201,36 @@ Run `npm test` after installing the development dependencies. With both stock CL
 ### Rebuild the GitHub Action
 
 After changing the CLI or its dependencies, run `npm ci --ignore-scripts` followed by `npm run bundle` from the repository root. Commit the regenerated `action/review.mjs` and license notices. CI checks that a clean build produces identical files and runs `node tests/container-pilot.mjs --action` before installing any dependencies.
+
+### Personal task guidance and local checks (v0.6.0)
+
+Use a personal OAuth access token for the Kalut MCP server in `KALUT_PERSONAL_TOKEN`. Set `KALUT_MCP_URL` in the trusted environment for self-hosted Core. The project review secret cannot sign in here. If your agent already manages OAuth, call `get_task_context` and `get_verification_plan` directly in the agent instead of copying its token.
+
+```sh
+kalut context --project 42 --area checkout --change-type fix --path src/pricing.js --json
+kalut check --project 42 --area checkout --change-type fix --json
+```
+
+Set `KALUT_TRUSTED_BASE` to a full, independently verified commit ID on your protected target branch. Run from the repository root. The CLI includes changes since that commit and untracked files, dropping the entire path hint if unsafe or over 50 paths. The only outbound task inputs are project ID, area, change type, path hints, scope flag and the bundle ID on the second call. The CLI does not submit a review.
+
+The protected base supplies `.kalut/checks.json`. Map the exact returned check ID and version to a locally installed, team-reviewed Docker image ID. Replace the placeholder with its actual immutable ID. Include only the files needed for the case. The image receives the selected working files read-only under /inputs, one JSON input on stdin per run, no network or credentials, and must write one JSON result on stdout and exit zero. The CLI compares that value with the expected output. Keep results local.
+
+```json
+{
+  "project_id": 42,
+  "checks": {
+    "rule.12.KALUT-12-0123456789ABCDEF": {
+      "version": 1,
+      "image": "sha256:REPLACE_WITH_LOCAL_IMAGE_ID",
+      "files": ["src/pricing.js"],
+      "cases": [
+        {"input": 4999, "expected": 499},
+        {"input": 5000, "expected": 0},
+        {"input": 5001, "expected": 0}
+      ]
+    }
+  }
+}
+```
+
+A check can be marked inapplicable in the protected catalog with `"applicable": false`. Exit 0 means all applicable checks passed, 1 a mismatch, 2 incomplete verification or no applicable checks, and 3 an operational error. A missing mapping or image, invalid output, changed input or expired context cannot pass. Checks are limited to 60 seconds each and 180 seconds overall. Independent CI still verifies the pull request. With support for explicit rule coverage, a clean report with incomplete rule evidence gets a comment.

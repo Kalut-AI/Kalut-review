@@ -162,6 +162,15 @@ export async function orchestrate({ agent, policy, policySeverities, diff, locat
   const aiPolicies = Object.entries(policySeverities ?? {})
     .filter(([, level]) => level === 'ai_decision').map(([id]) => Number(id));
   const judgeReport = { ...growth.report };
+  // Older frozen schemas may accept area-only coverage. Negotiate references
+  // only when both arrays support them and the policy actually supplied IDs.
+  const hasRules = !!(ruleIds?.length && judgeReport.coverage &&
+    ['ReviewCoverageEntry','ReviewUnreviewedEntry'].every(key => schema.$defs?.[key]?.properties?.rule_id));
+  if (hasRules) {
+    const rule_id = ruleIds.length <= 250 ? { ...nullable('string'), enum:[...ruleIds,null] } : nullable('string');
+    judgeReport.coverage = object({ reviewed:list(object({area:str,rule_id})),
+      not_reviewed:list(object({area:str,rule_id,reason:str})) });
+  }
   if (aiPolicies.length) {
     judgeReport.policy_decisions = list(object({
       policy_id: aiPolicies.length <= 250 ? { ...integer, enum: aiPolicies } : integer, severity,
@@ -174,6 +183,7 @@ export async function orchestrate({ agent, policy, policySeverities, diff, locat
     ...(Object.keys(growth.report).length ? { reviewer_reports: attempts.map(a => a.value.report) } : {}),
     allowed_rule_ids: ruleIds,
     task: 'Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue.' +
+      (hasRules ? ' Report coverage of supplied rules explicitly. For each rule, give its exact rule_id, a distinct descriptive area and either reviewed or not_reviewed with a reason. Never infer coverage from absence of findings. Use null only for general areas.' : '') +
       (aiPolicies.length ? ' In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>.' : ''),
   }, judgeSchema, ids, output => [...output.accepted, ...output.rejected].map(group => group.members));
   const findings = verdict.accepted.map(decision => {
@@ -198,6 +208,22 @@ export async function orchestrate({ agent, policy, policySeverities, diff, locat
   ensure(new Set(findings.map(x => x.id)).size === findings.length, 'Duplicate accepted finding identity.');
   // Keep public finding IDs and fingerprints under supervisor control. The editor only needs short references.
   const drafts = findings.map(({ fingerprint, ...finding }, index) => ({ ...finding, id: 'F' + (index + 1) }));
+  let limitation;
+  if (hasRules) {
+    const checked = new Set();
+    const seen = new Set();
+    for (const [kind, entries] of Object.entries(verdict.coverage)) {
+      for (const entry of entries) {
+        const id = entry.rule_id;
+        if (id == null) { delete entry.rule_id; continue; }
+        ensure(rules.has(id) && !seen.has(id),'Unknown or duplicate coverage rule.', 'output_validation_failed');
+        seen.add(id);
+        entry.policy_id = rules.get(id);
+        if (kind === 'reviewed') checked.add(id);
+      }
+    }
+    if (checked.size !== rules.size) limitation = 'Explicit rule coverage is incomplete (' + checked.size + ' of ' + rules.size + ' checked).';
+  }
   const report = growthReport(verdict);
   const edits = !drafts.length ? { comments: [], text: cleanSummary(report.coverage) } :
     await completeDecisions(agent, 'orchestrator', 'comment editing', {
@@ -207,10 +233,10 @@ export async function orchestrate({ agent, policy, policySeverities, diff, locat
   const comments = new Map(edits.comments.map(({ id, ...text }) => [id, text]));
   const severities = ['critical', 'high', 'medium', 'low'];
   const risk = severities.find(level => findings.some(f => f.severity === level)) || 'low';
-  const status = ['critical','high'].includes(risk) ? 'changes_requested' : findings.length ? 'commented' : 'approved';
+  const status = ['critical','high'].includes(risk) ? 'changes_requested' : findings.length || limitation ? 'commented' : 'approved';
   return validate(schema, {
     schema_version: job.output_schema_version, review_run_id: job.review_job_id, merge_request: reference,
-    summary: { status, risk_level: risk, text: edits.text },
+    summary: { status, risk_level: risk, text: limitation ? edits.text + ' ' + limitation : edits.text },
     ...report,
     findings: findings.map((finding, index) => ({
       ...finding, ...comments.get(drafts[index].id),

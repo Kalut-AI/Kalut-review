@@ -180,3 +180,20 @@ test('a previously prepared schema can request attribution alone', async () => {
   assert.equal(result.findings[0].change_origin, 'introduced');
   assert.ok(!('root_cause' in result.findings[0]));
 });
+
+test('only explicit checked rule coverage supports a clean approval with a negotiated contract', async () => {
+  const rule_id = 'KALUT-42-0123456789ABCDEF';
+  const entry = { properties:{rule_id:{type:'string'}} };
+  const schema = { ...contract,$defs:{...contract.$defs,ReviewCoverageEntry:entry,ReviewUnreviewedEntry:entry} };
+  const policy = '## Applicable policies\n- **' + rule_id + '** Count only pending items.';
+  const covered = {area:'Pending count',rule_id};
+  for (const [reviewed,not_reviewed,status] of [
+    [[covered],[],'approved'], [[{area:'Other',rule_id:null}],[],'commented'],
+    [[],[{...covered,reason:'Source missing'}],'commented'], [[],[],'commented'],
+  ]) {
+    const result = await review({clean:true,policy,schema,mutate:v=>{ v.coverage={reviewed,not_reviewed}; }});
+    assert.equal(result.summary.status,status);
+    if (status === 'commented') assert.match(result.summary.text,/coverage is incomplete/);
+    else assert.equal(result.coverage.reviewed[0].policy_id,42);
+  }
+});

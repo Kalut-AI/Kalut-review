@@ -1062,10 +1062,10 @@ var require_util = __commonJS({
     var codegen_1 = require_codegen();
     var code_1 = require_code();
     function toHash(arr) {
-      const hash = {};
+      const hash2 = {};
       for (const item of arr)
-        hash[item] = true;
-      return hash;
+        hash2[item] = true;
+      return hash2;
     }
     exports.toHash = toHash;
     function alwaysValidSchema(it, schema) {
@@ -2985,7 +2985,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve.call(this, root, ref);
+      let _sch = resolve2.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3012,7 +3012,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve(root, ref) {
+    function resolve2(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3876,7 +3876,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve(baseURI, relativeURI, options) {
+    function resolve2(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4267,7 +4267,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve,
+      resolve: resolve2,
       resolveComponent,
       equal,
       serialize,
@@ -7360,8 +7360,12 @@ var require_content_type = __commonJS({
   }
 });
 
-// src/role-result.mjs
-import { setTimeout as delay } from "node:timers/promises";
+// src/personal.mjs
+import { parseArgs, isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
+import { lstat, readFile, mkdir, mkdtemp, rm, writeFile, realpath } from "node:fs/promises";
+import { join as join2, resolve, dirname } from "node:path";
+import { tmpdir } from "node:os";
 
 // src/common.mjs
 var import_ajv = __toESM(require_ajv(), 1);
@@ -7391,7 +7395,7 @@ function ensure(ok, message, reason) {
   if (!ok) throw new ReviewError(message, reason);
 }
 function run(program, args, { input, env, signal, cwd, killTree = false, limit = 16 * 1024 * 1024, allowFailure = false } = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     signal?.throwIfAborted();
     const windows = process.platform === "win32";
     const child = spawn(program, args, {
@@ -7446,7 +7450,7 @@ function run(program, args, { input, env, signal, cwd, killTree = false, limit =
       if (interrupted) return reject(new ReviewError(program + " could not start or was interrupted."));
       if (size > limit) return reject(new ReviewError(program + " exceeded the output size limit."));
       if (code !== 0 && !allowFailure) return reject(new ReviewError(program + " exited unsuccessfully."));
-      resolve({ code, text: Buffer.concat(chunks).toString() });
+      resolve2({ code, text: Buffer.concat(chunks).toString() });
     });
     child.stdin.end(input);
   });
@@ -7455,86 +7459,6 @@ function validate(schema, data, label) {
   ensure(validator.validate(schema, data), label + " failed schema validation.", "output_validation_failed");
   return data;
 }
-
-// src/role-result.mjs
-var failure = {
-  execution: 31,
-  missing: 32,
-  json: 33,
-  schema: 34,
-  quota: 35,
-  access: 36,
-  request: 37,
-  throttled: 38,
-  upstream: 39,
-  stream: 40,
-  context: 41
-};
-var labels = /* @__PURE__ */ new Map([
-  [failure.quota, "model provider quota or credits exhausted"],
-  [failure.access, "model provider denied access"],
-  [failure.request, "model provider rejected request or model"],
-  [failure.throttled, "model provider rate limited requests"],
-  [failure.upstream, "model provider server error"],
-  [failure.stream, "model response stream interrupted"],
-  [failure.context, "model context limit reached"],
-  [failure.execution, "model execution failed"],
-  [failure.missing, "missing model output"],
-  [failure.json, "invalid JSON"],
-  [failure.schema, "output failed schema validation"]
-]);
-function executionFailure(events) {
-  for (const line of events.trim().split("\n").reverse()) {
-    let event2;
-    try {
-      event2 = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const message = event2?.type === "turn.failed" ? event2.error?.message : event2?.type === "error" ? event2.message : null;
-    if (typeof message !== "string") continue;
-    const status = message.match(/(?:unexpected status|last status:|API Error:|HTTP(?: status)?)\s+(\d{3})\b/i)?.[1];
-    if (status === "402" || /out of credits|insufficient (?:quota|credits)|usage limit|insufficient_quota/i.test(message)) return failure.quota;
-    if (status === "401" || status === "403") return failure.access;
-    if (status === "429" || /rate limit/i.test(message)) return failure.throttled;
-    if (/context (?:window|length)|context_length_exceeded/i.test(message)) return failure.context;
-    if (["400", "404", "413", "422"].includes(status)) return failure.request;
-    if (status?.startsWith("5")) return failure.upstream;
-    if (/stream disconnected|connection (?:reset|closed)|error sending request/i.test(message)) return failure.stream;
-  }
-  return failure.execution;
-}
-function decodeRole(raw, schema) {
-  const text2 = raw.trim();
-  const fenced = text2.match(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i);
-  return validate(schema, JSON.parse(fenced ? fenced[1] : text2), "Role output");
-}
-var RoleFailure = class extends ReviewError {
-  constructor(role, code) {
-    const invalid2 = code === failure.json || code === failure.schema;
-    super(
-      role + ": " + (labels.get(code) || "worker execution failed"),
-      invalid2 ? "output_validation_failed" : "agent_error"
-    );
-    this.retryable = ![failure.quota, failure.access, failure.request, failure.context].includes(code);
-  }
-};
-async function runRole(agent, signal, args, wait = delay, warn = console.warn) {
-  for (let attempt = 0; ; attempt++) {
-    signal.throwIfAborted();
-    try {
-      return await agent(...args);
-    } catch (error2) {
-      if (!(error2 instanceof RoleFailure) || !error2.retryable || signal.aborted || attempt >= 2) throw error2;
-      warn("Kalut review: " + error2.publicMessage + ". Retrying this role only.");
-      await wait(attempt === 0 ? 5e3 : 15e3, void 0, { signal });
-    }
-  }
-}
-
-// src/review.mjs
-import { parseArgs } from "node:util";
-import { readFile as readFile2, mkdir, lstat, writeFile as writeFile3 } from "node:fs/promises";
 
 // node_modules/zod/v4/core/util.js
 var util_exports = {};
@@ -8669,10 +8593,10 @@ var _safeParse = (_Err) => (schema, value, _ctx) => {
   if (result instanceof Promise) {
     throw new $ZodAsyncError();
   }
-  return result.issues.length ? failure2(_Err, result.issues, ctx) : { success: true, data: result.value };
+  return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
 var safeParse = /* @__PURE__ */ _safeParse($ZodRealError);
-function failure2(Err, issues, ctx) {
+function failure(Err, issues, ctx) {
   let error2;
   return {
     success: false,
@@ -8696,7 +8620,7 @@ var _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
   let result = schema._zod.run({ value, issues: [] }, ctx);
   if (result instanceof Promise)
     result = await result;
-  return result.issues.length ? failure2(_Err, result.issues, ctx) : { success: true, data: result.value };
+  return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
 var COMPILE_INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
 var COMPILE_FALLBACK = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
@@ -10939,7 +10863,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve) {
+function isRecursive(inst, stack, resolve2) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -10949,7 +10873,7 @@ function isRecursive(inst, stack, resolve) {
   let result = NONE;
   const check = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve);
+      const answer = isRecursive(child, stack, resolve2);
       if (answer > result)
         result = answer;
     }
@@ -10960,7 +10884,7 @@ function isRecursive(inst, stack, resolve) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -11024,7 +10948,7 @@ function isRecursive(inst, stack, resolve) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -16291,7 +16215,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve) => setTimeout(resolve, pollInterval));
+        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -16308,7 +16232,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -16386,7 +16310,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve(parseResult.data);
+            resolve2(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -16648,12 +16572,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve, interval);
+      const timeoutId = setTimeout(resolve2, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -17621,12 +17545,12 @@ function unfollowedRedirect(response, requestUrl) {
 }
 
 // node_modules/pkce-challenge/dist/index.node.js
-var crypto;
-crypto = globalThis.crypto?.webcrypto ?? // Node.js [18-16] REPL
+var crypto2;
+crypto2 = globalThis.crypto?.webcrypto ?? // Node.js [18-16] REPL
 globalThis.crypto ?? // Node.js >18
 import("node:crypto").then((m) => m.webcrypto);
 async function getRandomValues(size) {
-  return (await crypto).getRandomValues(new Uint8Array(size));
+  return (await crypto2).getRandomValues(new Uint8Array(size));
 }
 async function random(size) {
   const mask = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
@@ -17646,7 +17570,7 @@ async function generateVerifier(length) {
   return await random(length);
 }
 async function generateChallenge(code_verifier) {
-  const buffer = await (await crypto).subtle.digest("SHA-256", new TextEncoder().encode(code_verifier));
+  const buffer = await (await crypto2).subtle.digest("SHA-256", new TextEncoder().encode(code_verifier));
   return btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\//g, "_").replace(/\+/g, "-").replace(/=/g, "");
 }
 async function pkceChallenge(length) {
@@ -20075,6 +19999,83 @@ function stringify(obj, { maxDepth = 1e3, numbersAsFloat = false, strictTemporal
   return str2;
 }
 
+// src/role-result.mjs
+import { setTimeout as delay } from "node:timers/promises";
+var failure2 = {
+  execution: 31,
+  missing: 32,
+  json: 33,
+  schema: 34,
+  quota: 35,
+  access: 36,
+  request: 37,
+  throttled: 38,
+  upstream: 39,
+  stream: 40,
+  context: 41
+};
+var labels = /* @__PURE__ */ new Map([
+  [failure2.quota, "model provider quota or credits exhausted"],
+  [failure2.access, "model provider denied access"],
+  [failure2.request, "model provider rejected request or model"],
+  [failure2.throttled, "model provider rate limited requests"],
+  [failure2.upstream, "model provider server error"],
+  [failure2.stream, "model response stream interrupted"],
+  [failure2.context, "model context limit reached"],
+  [failure2.execution, "model execution failed"],
+  [failure2.missing, "missing model output"],
+  [failure2.json, "invalid JSON"],
+  [failure2.schema, "output failed schema validation"]
+]);
+function executionFailure(events) {
+  for (const line of events.trim().split("\n").reverse()) {
+    let event2;
+    try {
+      event2 = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const message = event2?.type === "turn.failed" ? event2.error?.message : event2?.type === "error" ? event2.message : null;
+    if (typeof message !== "string") continue;
+    const status = message.match(/(?:unexpected status|last status:|API Error:|HTTP(?: status)?)\s+(\d{3})\b/i)?.[1];
+    if (status === "402" || /out of credits|insufficient (?:quota|credits)|usage limit|insufficient_quota/i.test(message)) return failure2.quota;
+    if (status === "401" || status === "403") return failure2.access;
+    if (status === "429" || /rate limit/i.test(message)) return failure2.throttled;
+    if (/context (?:window|length)|context_length_exceeded/i.test(message)) return failure2.context;
+    if (["400", "404", "413", "422"].includes(status)) return failure2.request;
+    if (status?.startsWith("5")) return failure2.upstream;
+    if (/stream disconnected|connection (?:reset|closed)|error sending request/i.test(message)) return failure2.stream;
+  }
+  return failure2.execution;
+}
+function decodeRole(raw, schema) {
+  const text2 = raw.trim();
+  const fenced = text2.match(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i);
+  return validate(schema, JSON.parse(fenced ? fenced[1] : text2), "Role output");
+}
+var RoleFailure = class extends ReviewError {
+  constructor(role, code) {
+    const invalid2 = code === failure2.json || code === failure2.schema;
+    super(
+      role + ": " + (labels.get(code) || "worker execution failed"),
+      invalid2 ? "output_validation_failed" : "agent_error"
+    );
+    this.retryable = ![failure2.quota, failure2.access, failure2.request, failure2.context].includes(code);
+  }
+};
+async function runRole(agent, signal, args, wait = delay, warn = console.warn) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await agent(...args);
+    } catch (error2) {
+      if (!(error2 instanceof RoleFailure) || !error2.retryable || signal.aborted || attempt >= 2) throw error2;
+      warn("Kalut review: " + error2.publicMessage + ". Retrying this role only.");
+      await wait(attempt === 0 ? 5e3 : 15e3, void 0, { signal });
+    }
+  }
+}
+
 // src/harness.mjs
 function harnessName(value) {
   ensure(value === "codex" || value === "claude", "Select the codex or claude review harness.");
@@ -20289,34 +20290,238 @@ async function submit(mcp, job, result) {
   throw new ReviewError("Could not confirm a completed Kalut receipt.");
 }
 
+// src/personal.mjs
+var safePath = (s) => typeof s === "string" && s.length <= 200 && !/[\x00-\x1f\x7f\\:\uFFFD]/.test(s) && s.split("/").every((p) => p && p !== "." && p !== ".." && p.toLowerCase() !== ".git");
+var hash = (value) => createHash("sha256").update(value).digest("hex");
+var git = async (args) => (await run("git", args, { signal: AbortSignal.timeout(5e3), limit: 1024 * 1024 })).text;
+var baseOK = (base) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base ?? "");
+var idOK = (id) => typeof id === "string" && /^[a-zA-Z0-9_.-]{1,200}$/.test(id);
+async function taskArgs(values, base) {
+  const project_id = Number(values.project);
+  ensure(Number.isSafeInteger(project_id) && project_id > 0, "Specify --project with a numeric project ID.");
+  const task = { project_id, area: values.area, change_type: values["change-type"] };
+  let paths = values.path ?? [];
+  if (base) {
+    ensure(baseOK(base), "KALUT_TRUSTED_BASE must be a full reviewed commit ID.");
+    ensure((await git(["rev-parse", "--show-prefix"])).trim() === "", "Run from the repository root.");
+    try {
+      const tracked = await git(["diff", "--name-only", "-z", "--no-ext-diff", "--no-renames", base, "--"]);
+      const added = await git(["ls-files", "--others", "--exclude-standard", "-z"]);
+      paths = [...paths, ...(tracked + added).split("\0").filter(Boolean)];
+    } catch {
+      return { ...task, path_scope: "omitted" };
+    }
+  }
+  paths = [...new Set(paths)].sort();
+  return paths.length && paths.length <= 50 && paths.every(safePath) ? { ...task, paths, path_scope: "complete" } : { ...task, path_scope: "omitted" };
+}
+async function snapshot(files, target) {
+  const digest = createHash("sha256");
+  const root = await realpath(".");
+  let size = 0;
+  for (const file of files) {
+    ensure(safePath(file), "Invalid check input.");
+    const path = resolve(root, file);
+    const stat2 = await lstat(path);
+    ensure(stat2.isFile() && await realpath(path) === path && (size += stat2.size) <= 8 * 1024 * 1024, "Invalid check input.");
+    const data = await readFile(path);
+    digest.update(JSON.stringify([file, hash(data)]));
+    if (target) {
+      await mkdir(dirname(join2(target, file)), { recursive: true });
+      await writeFile(join2(target, file), data, { flag: "wx", mode: 292 });
+    }
+  }
+  return digest.digest("hex");
+}
+async function isolated(entry, target, signal) {
+  const name = "kalut-check-" + crypto.randomUUID();
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, SystemRoot: process.env.SystemRoot };
+  const failures = [];
+  try {
+    for (const [i, item] of entry.cases.entries()) {
+      const { text: text2 } = await run(
+        "docker",
+        [
+          "run",
+          "--name",
+          name,
+          "--rm",
+          "-i",
+          "--pull=never",
+          "--network=none",
+          "--read-only",
+          "--cap-drop=ALL",
+          "--security-opt=no-new-privileges",
+          "--pids-limit=64",
+          "--cpus=1",
+          "--memory=256m",
+          "--user=65534:65534",
+          "--mount",
+          "type=bind,src=" + target + ",dst=/inputs,readonly",
+          "-w",
+          "/inputs",
+          entry.image
+        ],
+        { input: JSON.stringify(item.input) + "\n", env, signal, limit: 65536, killTree: true }
+      );
+      const actual = JSON.parse(text2);
+      if (!isDeepStrictEqual(item.expected, actual)) failures.push({ case: i + 1, expected: item.expected, actual });
+    }
+    return failures;
+  } catch (error2) {
+    await run("docker", ["rm", "-f", name], { env, signal: AbortSignal.timeout(3e3) }).catch(() => {
+    });
+    throw error2;
+  }
+}
+async function preflight(plan, base, current, execute = isolated) {
+  let catalog;
+  if (baseOK(base)) {
+    try {
+      catalog = JSON.parse(await git(["show", base + ":.kalut/checks.json"]));
+    } catch {
+    }
+  }
+  const start = Date.now();
+  const results = [];
+  const proofs = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const check of plan.checks) {
+    const { id, version: version2, parameters } = check;
+    ensure(idOK(id) && !seen.has(id) && Number.isSafeInteger(version2) && version2 > 0, "Invalid check reference.");
+    seen.add(id);
+    const row = { id, version: version2, status: "not_checked", reason: "No matching trusted check", duration_ms: 0 };
+    results.push(row);
+    const entry = catalog?.project_id === plan.project_id && Object.hasOwn(catalog.checks ?? {}, id) && catalog.checks[id];
+    if (!entry || entry.version !== version2 || !isDeepStrictEqual(parameters, {})) continue;
+    if (entry.applicable === false) {
+      row.status = "not_applicable";
+      row.reason = "Excluded by the trusted catalog";
+      continue;
+    }
+    if (!/^sha256:[0-9a-f]{64}$/.test(entry.image) || !Array.isArray(entry.files) || !entry.files.length || entry.files.length > 64 || !Array.isArray(entry.cases) || !entry.cases.length || entry.cases.length > 30 || !entry.cases.every((c) => c && Object.hasOwn(c, "input") && Object.hasOwn(c, "expected"))) continue;
+    const then = Date.now();
+    const remaining = 18e4 - (then - start);
+    if (remaining < 1) {
+      row.reason = "Total time limit exceeded";
+      continue;
+    }
+    const dir = await mkdtemp(join2(tmpdir(), "kalut-check-"));
+    try {
+      const inputs = join2(dir, "inputs");
+      await mkdir(inputs, { mode: 493 });
+      const evidence = await snapshot(entry.files, inputs);
+      const failures = await execute(entry, inputs, AbortSignal.timeout(Math.min(6e4, remaining)));
+      Object.assign(row, { status: failures.length ? "failed" : "passed", failures, evidence, reason: void 0 });
+      proofs.push({ row, files: entry.files, evidence });
+    } catch {
+      row.reason = "Check inputs, isolated runtime or valid output unavailable. Check the image and retry.";
+    } finally {
+      row.duration_ms = Date.now() - then;
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  let fresh = false;
+  try {
+    fresh = await current();
+  } catch {
+  }
+  for (const { row, files, evidence } of proofs) {
+    if (!fresh || await snapshot(files).catch(() => null) !== evidence) {
+      Object.assign(row, { status: "not_checked", reason: "Inputs or task context changed. Run again.", failures: void 0, evidence: void 0 });
+    }
+  }
+  const incomplete = !fresh || plan.truncated || !!plan.missing_required?.length || results.some((r) => r.status === "not_checked") || !results.some((r) => r.status === "passed");
+  const code = results.some((r) => r.status === "failed") ? 1 : incomplete ? 2 : 0;
+  return { project_id: plan.project_id, bundle_id: plan.bundle_id, results, missing_required: plan.missing_required, truncated: plan.truncated, code };
+}
+async function personal(command, args, env = process.env, open2 = connect) {
+  const { values } = parseArgs({ args, options: {
+    project: { type: "string" },
+    area: { type: "string" },
+    "change-type": { type: "string" },
+    path: { type: "string", multiple: true },
+    json: { type: "boolean" }
+  } });
+  const base = env.KALUT_TRUSTED_BASE;
+  const task = await taskArgs(values, base);
+  const endpoint = new URL(env.KALUT_MCP_URL || "https://api.kalut.tech/mcp");
+  ensure(!endpoint.username && !endpoint.password && (endpoint.protocol === "https:" || endpoint.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)), "Use a trusted HTTPS MCP endpoint.");
+  const token = env.KALUT_PERSONAL_TOKEN;
+  ensure(token && token !== env.KALUT_PROJECT_SECRET, "Set KALUT_PERSONAL_TOKEN to a personal OAuth access token.");
+  const client = await open2(endpoint.href, token);
+  try {
+    const context = await client.call("get_task_context", task);
+    const matches = (reply) => reply?.contract_version === 1 && reply.project_id === task.project_id && typeof reply.bundle_id === "string" && reply.bundle_id.length && reply.bundle_id === context.bundle_id;
+    ensure(matches(context), "Invalid task context.");
+    if (command === "context") {
+      console.log(JSON.stringify(context, null, values.json ? 0 : 2));
+      return 0;
+    }
+    const getPlan = () => client.call("get_verification_plan", { ...task, bundle_id: context.bundle_id });
+    const plan = await getPlan();
+    ensure(matches(plan) && Array.isArray(plan.checks) && plan.checks.length <= 500, "Invalid verification plan.");
+    const result = await preflight(plan, base, async () => isDeepStrictEqual(await taskArgs(values, base), task) && isDeepStrictEqual(await getPlan(), plan));
+    if (values.json) console.log(JSON.stringify(result));
+    else {
+      for (const row of result.results) console.log(
+        row.id,
+        "v" + row.version,
+        row.status,
+        row.duration_ms + "ms",
+        row.reason ?? row.evidence,
+        row.failures?.length ? JSON.stringify(row.failures) : ""
+      );
+      if (result.code === 2) console.log("Incomplete verification. Check the trusted base, project scope and available checks.");
+    }
+    return result.code;
+  } finally {
+    await client.close();
+  }
+}
+async function runPersonal(command, args) {
+  try {
+    return await personal(command, args);
+  } catch (error2) {
+    const message = error2 instanceof ReviewError ? error2.publicMessage : "Check your arguments, access and MCP connection.";
+    if (args.includes("--json")) console.log(JSON.stringify({ code: 3, error: message }));
+    else console.error(message);
+    return 3;
+  }
+}
+
+// src/review.mjs
+import { parseArgs as parseArgs2 } from "node:util";
+import { readFile as readFile3, mkdir as mkdir2, lstat as lstat2, writeFile as writeFile4 } from "node:fs/promises";
+
 // src/docker.mjs
 import { randomUUID } from "node:crypto";
 import { spawn as spawn2 } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { once } from "node:events";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
-import { join as join2 } from "node:path";
-import { tmpdir } from "node:os";
+import { mkdtemp as mkdtemp2, writeFile as writeFile2, rm as rm2 } from "node:fs/promises";
+import { join as join3 } from "node:path";
+import { tmpdir as tmpdir2 } from "node:os";
 async function archiveSnapshot(head, destination, signal) {
-  const dir = await mkdtemp(join2(tmpdir(), "kalut-review-git-"));
+  const dir = await mkdtemp2(join3(tmpdir2(), "kalut-review-git-"));
   try {
     const objects = (await run("git", ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).text.trim();
     const format = (await run("git", ["rev-parse", "--show-object-format"])).text.trim();
     await run("git", ["init", "--bare", "--quiet", "--object-format=" + format, dir]);
-    await writeFile(join2(dir, "info", "attributes"), "* -export-ignore -export-subst\n");
-    const git = spawn2("git", ["--git-dir", dir, "archive", "--format=tar", head], {
+    await writeFile2(join3(dir, "info", "attributes"), "* -export-ignore -export-subst\n");
+    const git2 = spawn2("git", ["--git-dir", dir, "archive", "--format=tar", head], {
       env: { ...process.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects },
       signal,
       stdio: ["ignore", "pipe", "ignore"]
     });
     try {
-      const [exit] = await Promise.all([once(git, "close"), pipeline(git.stdout, destination, { signal })]);
+      const [exit] = await Promise.all([once(git2, "close"), pipeline(git2.stdout, destination, { signal })]);
       ensure(exit[0] === 0, "Could not archive the head checkout.");
     } finally {
-      git.kill();
+      git2.kill();
     }
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm2(dir, { recursive: true, force: true });
   }
 }
 async function fillVolume(image, volume, head, signal) {
@@ -20479,12 +20684,12 @@ function claudeText(data) {
   if (blocks.length === 1 && blocks[0]?.type === "text") return blocks[0].text;
 }
 function httpFailure(status, data) {
-  if (status === 401 || status === 403) return failure.access;
-  if (status === 402 || data?.error?.code === "insufficient_quota") return failure.quota;
-  if (status === 429) return failure.throttled;
-  if (status === 413 || data?.error?.code === "context_length_exceeded") return failure.context;
-  if (status === 408 || status >= 500) return failure.upstream;
-  return failure.request;
+  if (status === 401 || status === 403) return failure2.access;
+  if (status === 402 || data?.error?.code === "insufficient_quota") return failure2.quota;
+  if (status === 429) return failure2.throttled;
+  if (status === 413 || data?.error?.code === "context_length_exceeded") return failure2.context;
+  if (status === 408 || status >= 500) return failure2.upstream;
+  return failure2.request;
 }
 async function readEnvelope(response, role) {
   const limit = response.ok ? 4 * 1024 * 1024 : 64 * 1024;
@@ -20494,7 +20699,7 @@ async function readEnvelope(response, role) {
     for await (const bytes of response.body) {
       size += bytes.byteLength;
       if (size > limit) {
-        throw new RoleFailure(role, response.ok ? failure.context : httpFailure(response.status));
+        throw new RoleFailure(role, response.ok ? failure2.context : httpFailure(response.status));
       }
       chunks.push(bytes);
     }
@@ -20503,7 +20708,7 @@ async function readEnvelope(response, role) {
   try {
     data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
-    if (response.ok) throw new RoleFailure(role, failure.json);
+    if (response.ok) throw new RoleFailure(role, failure2.json);
   }
   if (!response.ok) throw new RoleFailure(role, httpFailure(response.status, data));
   return data;
@@ -20525,7 +20730,7 @@ async function nativeWorkers(agents, signal, { env = process.env, request = fetc
       const call = AbortSignal.any([lifetime, timeout]);
       try {
         const body = JSON.stringify(route.body(JSON.stringify(context), schema));
-        if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw new RoleFailure(role, failure.context);
+        if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw new RoleFailure(role, failure2.context);
         const response = await request(route.url, {
           method: "POST",
           headers: route.headers,
@@ -20536,32 +20741,32 @@ async function nativeWorkers(agents, signal, { env = process.env, request = fetc
         const data = await readEnvelope(response, role);
         call.throwIfAborted();
         const raw = route.extract(data);
-        if (typeof raw !== "string" || !raw.trim()) throw new RoleFailure(role, failure.missing);
+        if (typeof raw !== "string" || !raw.trim()) throw new RoleFailure(role, failure2.missing);
         try {
           return decodeRole(raw, schema);
         } catch (error2) {
-          throw new RoleFailure(role, error2 instanceof SyntaxError ? failure.json : failure.schema);
+          throw new RoleFailure(role, error2 instanceof SyntaxError ? failure2.json : failure2.schema);
         }
       } catch (error2) {
         lifetime.throwIfAborted();
         if (timeout.aborted) throw new ReviewError(role + ": worker timed out.", "timed_out");
         if (error2 instanceof RoleFailure) throw error2;
-        throw new RoleFailure(role, failure.stream);
+        throw new RoleFailure(role, failure2.stream);
       }
     }
   };
 }
 
 // src/cli-workers.mjs
-import { access, mkdtemp as mkdtemp2, realpath, rm as rm2, stat, writeFile as writeFile2 } from "node:fs/promises";
+import { access, mkdtemp as mkdtemp3, realpath as realpath2, rm as rm3, stat, writeFile as writeFile3 } from "node:fs/promises";
 import { constants } from "node:fs";
-import { tmpdir as tmpdir2 } from "node:os";
-import { delimiter, dirname, isAbsolute, join as join4 } from "node:path";
+import { tmpdir as tmpdir3 } from "node:os";
+import { delimiter, dirname as dirname2, isAbsolute, join as join5 } from "node:path";
 
 // src/config.mjs
-import { readFile } from "node:fs/promises";
+import { readFile as readFile2 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 
 // src/event.mjs
 import { readFileSync as readFileSync2 } from "node:fs";
@@ -20751,15 +20956,15 @@ async function configFor(base, options) {
   const review = parse3(file ?? await gitText(base, ".kalut/review.toml", true) ?? "");
   const runtime = runtimeFor(options, review);
   const projectConfig = parse3(await gitText(base, ".codex/config.toml", true) ?? "");
-  const homeFile = join3(process.env.CODEX_HOME || join3(homedir(), ".codex"), "config.toml");
-  const home = runtime !== "docker" ? "" : await readFile(homeFile, "utf8").catch((error2) => {
+  const homeFile = join4(process.env.CODEX_HOME || join4(homedir(), ".codex"), "config.toml");
+  const home = runtime !== "docker" ? "" : await readFile2(homeFile, "utf8").catch((error2) => {
     if (error2.code !== "ENOENT") throw error2;
     return "";
   });
   const native = overlay(
     parse3(home),
     projectConfig,
-    options["codex-config"] && parse3(await readFile(options["codex-config"], "utf8"))
+    options["codex-config"] && parse3(await readFile2(options["codex-config"], "utf8"))
   );
   const settings = cliSettings(options.config || []);
   const mcp = overlay(
@@ -20779,7 +20984,7 @@ async function configFor(base, options) {
   }
   for (const name of roles) {
     const role = review.agents?.[name] || {};
-    const instructions = role.instructions_file ? await gitText(base, role.instructions_file) : await readFile(new URL("../agents/" + name + ".md", import.meta.url), "utf8");
+    const instructions = role.instructions_file ? await gitText(base, role.instructions_file) : await readFile2(new URL("../agents/" + name + ".md", import.meta.url), "utf8");
     const harness = harnessName(role.harness ?? defaultHarness);
     const profile = { harness, instructions, customInstructions: Boolean(role.instructions_file) };
     const cli = harness === "codex" ? settings : {};
@@ -20848,7 +21053,7 @@ async function executable(harness, env) {
   const message = "Set " + variable + " to the absolute path of a trusted executable.";
   ensure(path && isAbsolute(path), message);
   try {
-    const file = await realpath(path);
+    const file = await realpath2(path);
     if (process.platform === "win32") ensure(/^[A-Z]:\\.*\.exe$/i.test(file), message);
     await access(file, constants.X_OK);
     ensure((await stat(file)).isFile(), message);
@@ -20859,13 +21064,13 @@ async function executable(harness, env) {
 }
 function environment(home, credential) {
   const env = { HOME: home, TMPDIR: home, TEMP: home, TMP: home, LANG: "C.UTF-8" };
-  const paths = [dirname(process.execPath)];
+  const paths = [dirname2(process.execPath)];
   if (process.platform === "win32") {
     env.USERPROFILE = home;
     env.APPDATA = home;
     env.LOCALAPPDATA = home;
     env.SystemRoot = process.env.SystemRoot;
-    paths.push(join4(env.SystemRoot, "System32"));
+    paths.push(join5(env.SystemRoot, "System32"));
   } else paths.push("/usr/bin", "/bin");
   env.PATH = paths.join(delimiter);
   if (credential) env[credential.key] = credential.value;
@@ -20930,9 +21135,9 @@ async function invocation(profile, config2, home, env, schema) {
     return args;
   }
   env.CODEX_HOME = home;
-  const schemaPath = join4(home, "result.schema.json");
-  await writeFile2(join4(home, "config.toml"), config2, { mode: 384 });
-  await writeFile2(schemaPath, JSON.stringify(schema), { mode: 384 });
+  const schemaPath = join5(home, "result.schema.json");
+  await writeFile3(join5(home, "config.toml"), config2, { mode: 384 });
+  await writeFile3(schemaPath, JSON.stringify(schema), { mode: 384 });
   return [
     "exec",
     "--json",
@@ -20993,10 +21198,10 @@ async function cliWorkers(agents, signal, { env = process.env, execute = run } =
       "For finding identity, name the symbol and root cause without line numbers.",
       JSON.stringify(context)
     ].join("\n");
-    if (Buffer.byteLength(input) > 16 * 1024 * 1024) throw new RoleFailure(role, failure.context);
+    if (Buffer.byteLength(input) > 16 * 1024 * 1024) throw new RoleFailure(role, failure2.context);
     let home;
     try {
-      home = await mkdtemp2(join4(tmpdir2(), "kalut-role-"));
+      home = await mkdtemp3(join5(tmpdir3(), "kalut-role-"));
       const childEnv = environment(home, credentials[role]);
       const args = await invocation(profile, config2, home, childEnv, schema);
       call.throwIfAborted();
@@ -21012,19 +21217,19 @@ async function cliWorkers(agents, signal, { env = process.env, execute = run } =
       call.throwIfAborted();
       if (result.code !== 0) throw new RoleFailure(role, executionFailure(result.text));
       const raw = finalOutput(harness, result.text);
-      if (typeof raw !== "string" || !raw.trim()) throw new RoleFailure(role, failure.missing);
+      if (typeof raw !== "string" || !raw.trim()) throw new RoleFailure(role, failure2.missing);
       try {
         return decodeRole(raw, schema);
       } catch (error2) {
-        throw new RoleFailure(role, error2 instanceof SyntaxError ? failure.json : failure.schema);
+        throw new RoleFailure(role, error2 instanceof SyntaxError ? failure2.json : failure2.schema);
       }
     } catch (error2) {
       lifetime.throwIfAborted();
       if (timeout.aborted) throw new ReviewError(role + ": worker timed out.", "timed_out");
       if (error2 instanceof RoleFailure) throw error2;
-      throw new RoleFailure(role, error2 instanceof SyntaxError ? failure.json : failure.execution);
+      throw new RoleFailure(role, error2 instanceof SyntaxError ? failure2.json : failure2.execution);
     } finally {
-      if (home) await rm2(home, { recursive: true, force: true, maxRetries: 3 }).catch(() => {
+      if (home) await rm3(home, { recursive: true, force: true, maxRetries: 3 }).catch(() => {
         throw new ReviewError("Could not remove the native review directory.");
       });
     }
@@ -21047,10 +21252,10 @@ async function cliWorkers(agents, signal, { env = process.env, execute = run } =
 }
 
 // src/contracts.mjs
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 
 // src/growth.mjs
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 var text = { type: "string" };
 var list = (items) => ({ type: "array", items });
 var object3 = (properties) => ({
@@ -21155,7 +21360,7 @@ function growthReport(verdict) {
       );
       const reference = file + ":" + start + "-" + end;
       const key = [reference, item.category.trim().toLowerCase(), item.observation.trim().toLowerCase()];
-      const id = "KXP-" + createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 20);
+      const id = "KXP-" + createHash2("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 20);
       ensure(!seen.has(id), "Duplicate positive observation.", invalid);
       seen.add(id);
       return {
@@ -21333,6 +21538,14 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
   const ruleIds = rules ? [...rules.keys()] : void 0;
   const aiPolicies = Object.entries(policySeverities ?? {}).filter(([, level]) => level === "ai_decision").map(([id]) => Number(id));
   const judgeReport = { ...growth.report };
+  const hasRules = !!(ruleIds?.length && judgeReport.coverage && ["ReviewCoverageEntry", "ReviewUnreviewedEntry"].every((key) => schema.$defs?.[key]?.properties?.rule_id));
+  if (hasRules) {
+    const rule_id = ruleIds.length <= 250 ? { ...nullable2("string"), enum: [...ruleIds, null] } : nullable2("string");
+    judgeReport.coverage = object4({
+      reviewed: list2(object4({ area: str, rule_id })),
+      not_reviewed: list2(object4({ area: str, rule_id, reason: str }))
+    });
+  }
   if (aiPolicies.length) {
     judgeReport.policy_decisions = list2(object4({
       policy_id: aiPolicies.length <= 250 ? { ...integer2, enum: aiPolicies } : integer2,
@@ -21346,7 +21559,7 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
     groups: grouped.groups,
     ...Object.keys(growth.report).length ? { reviewer_reports: attempts.map((a) => a.value.report) } : {},
     allowed_rule_ids: ruleIds,
-    task: "Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue." + (aiPolicies.length ? " In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>." : "")
+    task: "Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue." + (hasRules ? " Report coverage of supplied rules explicitly. For each rule, give its exact rule_id, a distinct descriptive area and either reviewed or not_reviewed with a reason. Never infer coverage from absence of findings. Use null only for general areas." : "") + (aiPolicies.length ? " In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>." : "")
   }, judgeSchema, ids, (output) => [...output.accepted, ...output.rejected].map((group) => group.members));
   const findings = verdict.accepted.map((decision) => {
     const { identity, ...result } = decision.finding;
@@ -21361,13 +21574,32 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
     if (result.policy_id == null) delete result.policy_id;
     if (result.rule_id == null) delete result.rule_id;
     const key = [result.location.file, result.rule_id || "", identity.trim().toLowerCase()];
-    result.fingerprint = createHash2("sha256").update(JSON.stringify(key)).digest("hex");
+    result.fingerprint = createHash3("sha256").update(JSON.stringify(key)).digest("hex");
     result.id = "KX-" + result.fingerprint.slice(0, 20);
     return result;
   });
   applyPolicyLevels(findings, policySeverities, verdict.policy_decisions);
   ensure(new Set(findings.map((x) => x.id)).size === findings.length, "Duplicate accepted finding identity.");
   const drafts = findings.map(({ fingerprint, ...finding2 }, index) => ({ ...finding2, id: "F" + (index + 1) }));
+  let limitation;
+  if (hasRules) {
+    const checked = /* @__PURE__ */ new Set();
+    const seen = /* @__PURE__ */ new Set();
+    for (const [kind, entries] of Object.entries(verdict.coverage)) {
+      for (const entry of entries) {
+        const id = entry.rule_id;
+        if (id == null) {
+          delete entry.rule_id;
+          continue;
+        }
+        ensure(rules.has(id) && !seen.has(id), "Unknown or duplicate coverage rule.", "output_validation_failed");
+        seen.add(id);
+        entry.policy_id = rules.get(id);
+        if (kind === "reviewed") checked.add(id);
+      }
+    }
+    if (checked.size !== rules.size) limitation = "Explicit rule coverage is incomplete (" + checked.size + " of " + rules.size + " checked).";
+  }
   const report = growthReport(verdict);
   const edits = !drafts.length ? { comments: [], text: cleanSummary(report.coverage) } : await completeDecisions(agent, "orchestrator", "comment editing", {
     task: "Edit one comment per accepted finding. Copy its short id exactly into comments[].id. In text, name the most important impact and fix in one sentence. Omit internal IDs, candidate counts and grouping decisions.",
@@ -21377,12 +21609,12 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
   const comments = new Map(edits.comments.map(({ id, ...text2 }) => [id, text2]));
   const severities = ["critical", "high", "medium", "low"];
   const risk = severities.find((level) => findings.some((f) => f.severity === level)) || "low";
-  const status = ["critical", "high"].includes(risk) ? "changes_requested" : findings.length ? "commented" : "approved";
+  const status = ["critical", "high"].includes(risk) ? "changes_requested" : findings.length || limitation ? "commented" : "approved";
   return validate(schema, {
     schema_version: job.output_schema_version,
     review_run_id: job.review_job_id,
     merge_request: reference,
-    summary: { status, risk_level: risk, text: edits.text },
+    summary: { status, risk_level: risk, text: limitation ? edits.text + " " + limitation : edits.text },
     ...report,
     findings: findings.map((finding2, index) => ({
       ...finding2,
@@ -21458,6 +21690,7 @@ Usage: kalut-review [review] [--runtime api|native|docker] [--no-comments]
        kalut-review init [--runtime api|native|docker]
        kalut-review verify
        kalut-review --version
+       kalut context|check --project ID [--area AREA] [--change-type TYPE] [--path FILE]... [--json]
 
 Review a GitHub pull_request or GitLab merge_request_event. Run init on the target
 branch, commit .kalut/config.toml, then use verify to check the committed settings.
@@ -21468,8 +21701,8 @@ Options: --codex-config FILE, -c key=value, --prepared FILE, --no-comments
 Exit 0: completed; 1: operational failure; 2: changes requested.`;
 async function init(options) {
   const runtime = runtimeFor(options, { runtime: "api" });
-  await mkdir(".kalut", { recursive: true });
-  ensure((await lstat(".kalut")).isDirectory(), "Use a regular .kalut directory.");
+  await mkdir2(".kalut", { recursive: true });
+  ensure((await lstat2(".kalut")).isDirectory(), "Use a regular .kalut directory.");
   const config2 = `runtime = "${runtime}"
 harness = "codex"
 
@@ -21478,7 +21711,7 @@ url = "https://api.kalut.tech/mcp"
 bearer_token_env_var = "KALUT_PROJECT_SECRET"
 `;
   try {
-    await writeFile3(".kalut/config.toml", config2, { flag: "wx" });
+    await writeFile4(".kalut/config.toml", config2, { flag: "wx" });
   } catch (error2) {
     if (error2.code === "EEXIST") throw new ReviewError("Existing .kalut/config.toml left unchanged.");
     throw error2;
@@ -21619,8 +21852,9 @@ async function supervise({ mcp, ev, prepared, review, signal, comments, selectio
 }
 async function main(argv) {
   const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : "review";
+  if (["context", "check"].includes(command)) return runPersonal(command, argv.slice(1));
   ensure(["init", "verify", "review"].includes(command), "Use init, verify or review. See --help.");
-  const { values } = parseArgs({ args: argv[0] === command ? argv.slice(1) : argv, options: {
+  const { values } = parseArgs2({ args: argv[0] === command ? argv.slice(1) : argv, options: {
     runtime: { type: "string" },
     version: { type: "boolean" },
     help: { type: "boolean", short: "h" },
@@ -21656,7 +21890,7 @@ async function main(argv) {
   process.once("SIGINT", cancel);
   const timer = setTimeout(() => controller.abort("timeout"), 24 * 6e4);
   try {
-    const prepared = values.prepared && JSON.parse(await readFile2(values.prepared, "utf8"));
+    const prepared = values.prepared && JSON.parse(await readFile3(values.prepared, "utf8"));
     return await supervise({
       mcp,
       ev,
