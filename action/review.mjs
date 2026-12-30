@@ -20413,6 +20413,7 @@ async function runRole(agent, signal, args, wait = delay, warn = console.warn) {
       return await agent(...args);
     } catch (error2) {
       if (!(error2 instanceof RoleFailure) || !error2.retryable || signal.aborted || attempt >= 2) throw error2;
+      if (args[0] === "judge" && Array.isArray(args[1]?.required_ids) && error2.reason === "output_validation_failed") throw error2;
       warn("Kalut review: " + error2.publicMessage + ". Retrying this role only.");
       await wait(attempt === 0 ? 5e3 : 15e3, void 0, { signal });
     }
@@ -21931,7 +21932,11 @@ var origin = {
   change_origin: { type: "string", enum: ["introduced", "pre_existing", "uncertain"] },
   origin_evidence: list(text)
 };
-var descriptors = { issue_type: text, root_cause: text, practice: text };
+var descriptors = {
+  issue_type: { max: 100, hint: "Use a lowercase snake_case code matching ^[a-z][a-z0-9_]*$." },
+  root_cause: { max: 1e3, hint: "Describe the underlying cause in plain language." },
+  practice: { max: 300, hint: "Give one short, reusable prevention practice." }
+};
 var coverage = object3({
   reviewed: list(object3({ area: text })),
   not_reviewed: list(object3({ area: text, reason: text }))
@@ -21949,17 +21954,50 @@ function growthFields(schema) {
   const item = schema.properties?.findings?.items;
   const fields = (item?.$ref === "#/$defs/StructuredFinding" ? schema.$defs?.StructuredFinding : item)?.properties ?? {};
   const finding2 = {};
+  const limits = {};
   if (fields.change_origin && fields.origin_evidence) Object.assign(finding2, origin);
-  for (const [key, type] of Object.entries(descriptors)) {
-    if (fields[key]) finding2[key] = type;
+  for (const [key, { max, hint }] of Object.entries(descriptors)) {
+    if (!fields[key]) continue;
+    const bound = fields[key].maxLength;
+    limits[key] = Number.isSafeInteger(bound) && bound > 0 ? Math.min(bound, max) : max;
+    finding2[key] = { type: "string", description: hint + " Maximum " + limits[key] + " characters." };
   }
   const report = {};
   if (schema.properties?.coverage) report.coverage = coverage;
   if (schema.properties?.positive_observations) report.positive_observations = list(positive);
-  return { finding: finding2, report };
+  return { finding: finding2, report, limits };
 }
 var nonblank = (value) => Boolean(value.trim());
 var invalid = "output_validation_failed";
+function checkVerdictFormat(verdict, limits, rules) {
+  for (const { finding: finding2 } of verdict.accepted) {
+    for (const [key, max] of Object.entries(limits)) {
+      const value = finding2[key];
+      ensure(nonblank(value) && [...value].length <= max, "Invalid growth descriptor " + key + ".", invalid);
+    }
+    if (limits.issue_type) {
+      ensure(/^[a-z][a-z0-9_]*$/.test(finding2.issue_type), "Invalid issue_type descriptor.", invalid);
+    }
+  }
+  if (!verdict.coverage) return;
+  const areas = /* @__PURE__ */ new Set();
+  const seen = /* @__PURE__ */ new Set();
+  for (const [kind, entries] of Object.entries(verdict.coverage)) {
+    for (const entry of entries) {
+      const key = entry.area.trim().toLowerCase().replace(/\s+/g, " ");
+      ensure(
+        key && !areas.has(key) && (kind === "reviewed" || nonblank(entry.reason)),
+        "Coverage needs distinct named areas and reasons for unchecked areas.",
+        invalid
+      );
+      areas.add(key);
+      const id = entry.rule_id;
+      if (id == null) continue;
+      ensure(rules?.has(id) && !seen.has(id), "Unknown or duplicate coverage rule.", invalid);
+      seen.add(id);
+    }
+  }
+}
 function relativeLocation(location2) {
   const file = location2.file.replace(/^\/snapshot\//, "").replace(/^\.\//, "");
   ensure(
@@ -21972,9 +22010,6 @@ function relativeLocation(location2) {
 function checkAttribution(item) {
   if (item.change_origin === "introduced") {
     ensure(item.origin_evidence.some(nonblank), "Introduced change needs origin evidence.", invalid);
-  }
-  for (const key of Object.keys(descriptors)) {
-    if (key in item) ensure(nonblank(item[key]), "Empty growth descriptor.", invalid);
   }
 }
 function verifiedEvidence(decision, byId) {
@@ -21995,21 +22030,7 @@ function verifiedEvidence(decision, byId) {
 }
 function growthReport(verdict) {
   const report = {};
-  if (verdict.coverage) {
-    const seen = /* @__PURE__ */ new Set();
-    for (const [kind, entries] of Object.entries(verdict.coverage)) {
-      for (const entry of entries) {
-        const key = entry.area.trim().toLowerCase().replace(/\s+/g, " ");
-        ensure(
-          key && !seen.has(key) && (kind === "reviewed" || nonblank(entry.reason)),
-          "Coverage needs distinct named areas and reasons for unchecked areas.",
-          invalid
-        );
-        seen.add(key);
-      }
-    }
-    report.coverage = verdict.coverage;
-  }
+  if (verdict.coverage) report.coverage = verdict.coverage;
   if (verdict.positive_observations) {
     const seen = /* @__PURE__ */ new Set();
     report.positive_observations = verdict.positive_observations.map((item) => {
@@ -22100,12 +22121,23 @@ function citationSchema(ruleIds, findingSchema, report) {
   properties.rule_id = ruleIds.length <= 250 ? { ...nullable2("string"), enum: [...ruleIds, null] } : nullable2("string");
   return verdictFor(object4(properties), report);
 }
-async function completeDecisions(agent, role, stage, input, schema, requiredIds, readGroups) {
+async function completeDecisions(agent, role, stage, input, schema, requiredIds, readGroups, format) {
   const allowed = new Set(requiredIds);
-  const request2 = { ...input, required_ids: requiredIds };
+  let request2 = { ...input, required_ids: requiredIds };
   const outputSchema = requiredIds.length > 0 && requiredIds.length <= 250 ? { ...schema, $defs: { responseId: { type: "string", enum: requiredIds } } } : schema;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const response = validate(schema, await agent(role, request2, outputSchema), stage);
+    let response;
+    try {
+      response = validate(schema, await agent(role, request2, outputSchema), stage);
+      format?.check(response);
+    } catch (error2) {
+      if (!format || attempt || !(error2 instanceof ReviewError) || error2.reason !== "output_validation_failed") throw error2;
+      console.warn("Kalut review: retrying policy judgment (invalid verdict format).");
+      request2 = { ...request2, correction: {
+        instruction: "Return the entire corrected verdict using the same evidence. Account for each required_ids entry exactly once. Check all required fields and types against the schema." + format.guidance
+      } };
+      continue;
+    }
     const groups = readGroups(response);
     const seen = /* @__PURE__ */ new Set();
     const repeated = /* @__PURE__ */ new Set();
@@ -22125,13 +22157,13 @@ async function completeDecisions(agent, role, stage, input, schema, requiredIds,
       throw new ReviewError(`${stage} did not account for every candidate exactly once after correction (${counts}).`, "output_validation_failed");
     }
     console.warn(`Kalut review: retrying ${stage} (${counts}).`);
-    request2.correction = {
+    request2 = { ...request2, correction: {
       instruction: "Return the entire corrected answer. Use every required_ids entry exactly once. Omit empty groups. When required_ids is empty return empty decision lists.",
       missing_ids: missing2,
       repeated_ids: [...repeated],
       unknown_id_count: unknown2,
       empty_group_count: empty
-    };
+    } };
   }
 }
 function cleanSummary(coverage2) {
@@ -22177,6 +22209,8 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
     location_guidance: "Use repository-relative paths and head lines after a rename. For deleted files use original paths and base lines. Identify the change that caused each defect. Keep unrelated existing issues out of the review."
   };
   const growth = growthFields(schema);
+  const descriptors2 = Object.keys(growth.limits).map((key) => " " + key + " must be nonblank. " + growth.finding[key].description).join("");
+  if (descriptors2) context.finding_guidance = descriptors2.trim();
   const legacy = !policySeverities && !schema.$defs?.FindingEvidenceSeverity?.enum?.includes("suggestion");
   const severity = legacy ? { type: "string", enum: findingLevels.slice(1) } : finding.properties.severity;
   const findingSchema = object4({ ...finding.properties, severity, ...growth.finding });
@@ -22216,14 +22250,18 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
     }));
   }
   const judgeSchema = rules ? citationSchema(ruleIds, findingSchema, judgeReport) : verdictFor(findingSchema, judgeReport);
+  const coverage2 = hasRules ? " Use each allowed rule_id exactly once across coverage.reviewed and coverage.not_reviewed combined. Assess the supplied rule text. If it cannot be checked, list it only in not_reviewed with a reason. Use rule_id null for general areas and limitations such as unavailable original policy documents. Give each area a distinct name. Never infer coverage from absence of findings." : "";
   const verdict = await completeDecisions(agent, "judge", "policy judgment", {
     ...context,
     candidates,
     groups: grouped.groups,
     ...Object.keys(growth.report).length ? { reviewer_reports: attempts.map((a) => a.value.report) } : {},
     allowed_rule_ids: ruleIds,
-    task: "Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue." + (hasRules ? " Report coverage of supplied rules explicitly. For each rule, give its exact rule_id, a distinct descriptive area and either reviewed or not_reviewed with a reason. Never infer coverage from absence of findings. Use null only for general areas." : "") + (aiPolicies.length ? " In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>." : "")
-  }, judgeSchema, ids, (output) => [...output.accepted, ...output.rejected].map((group) => group.members));
+    task: "Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue." + coverage2 + (aiPolicies.length ? " In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>." : "")
+  }, judgeSchema, ids, (output) => [...output.accepted, ...output.rejected].map((group) => group.members), {
+    check: (output) => checkVerdictFormat(output, growth.limits, rules),
+    guidance: coverage2 + descriptors2
+  });
   const findings = verdict.accepted.map((decision) => {
     const { identity, ...result } = decision.finding;
     checkAttribution(result);
@@ -22247,7 +22285,6 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
   let limitation;
   if (hasRules) {
     const checked = /* @__PURE__ */ new Set();
-    const seen = /* @__PURE__ */ new Set();
     for (const [kind, entries] of Object.entries(verdict.coverage)) {
       for (const entry of entries) {
         const id = entry.rule_id;
@@ -22255,8 +22292,6 @@ async function orchestrate({ agent, policy, policySeverities, diff, locations, r
           delete entry.rule_id;
           continue;
         }
-        ensure(rules.has(id) && !seen.has(id), "Unknown or duplicate coverage rule.", "output_validation_failed");
-        seen.add(id);
         entry.policy_id = rules.get(id);
         if (kind === "reviewed") checked.add(id);
       }

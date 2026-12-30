@@ -63,6 +63,10 @@ export async function runRole(agent, signal, args, wait = delay, warn = console.
       return await agent(...args);
     } catch (error) {
       if (!(error instanceof RoleFailure) || !error.retryable || signal.aborted || attempt >= 2) throw error;
+      // The supervisor retries a malformed verdict once with specific
+      // correction instructions. Do not retry the same invalid prompt here.
+      if (args[0] === 'judge' && Array.isArray(args[1]?.required_ids) &&
+          error.reason === 'output_validation_failed') throw error;
       warn('Kalut review: ' + error.publicMessage + '. Retrying this role only.');
       await wait(attempt === 0 ? 5000 : 15000, undefined, { signal });
     }
