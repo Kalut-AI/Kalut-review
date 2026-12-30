@@ -2,6 +2,7 @@ import test from 'node:test';
 import { relativeLocation } from '../src/growth.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { failure, RoleFailure, runRole } from '../src/role-result.mjs';
 import { orchestrate } from '../src/contracts.mjs';
 
 const reference = { provider: 'gitlab', external_id: '42', commit_sha: 'a'.repeat(40) };
@@ -36,8 +37,9 @@ const issue = {
   practice: 'Filter records by state before counting.',
 };
 
-function review({ clean = false, mutate = () => {}, schema = contract, policy = 'Review behavior.', locations } = {}) {
-  const agent = async (name, input, output) => {
+function review({ clean = false, mutate = () => {}, schema = contract, policy = 'Review behavior.', locations, calls = [], wrap = false } = {}) {
+  const worker = async (name, input, output) => {
+    calls.push(name === 'orchestrator' ? (output.properties.groups ? 'grouping' : 'editing') : name);
     if (name.startsWith('reviewer')) {
       assert.ok(output.properties.findings.items.properties.root_cause);
       assert.deepEqual(Object.keys(output.properties.findings.items.properties.location.properties),
@@ -57,13 +59,15 @@ function review({ clean = false, mutate = () => {}, schema = contract, policy = 
           supporting_evidence: input.required_ids.map(member => ({ member, index: 0 })),
         }], rejected: [], coverage, positive_observations: clean ? [] : [positive],
       });
-      mutate(verdict);
+      mutate(verdict, input, output);
       return verdict;
     }
     return { text: clean ? 'No findings.' : 'One finding.',
       comments: input.findings.map(({ id, description, recommendation }) =>
         ({ id, title: 'Check pending count', description, recommendation })) };
   };
+  const signal = new AbortController().signal;
+  const agent = wrap ? (...args) => runRole(worker, signal, args, async () => {}, () => {}) : worker;
   return orchestrate({ agent, policy, diff: 'synthetic', reference, job, schema, locations });
 }
 
@@ -95,7 +99,11 @@ test('frozen rule binding preserves evidence and growth metadata', async () => {
   const rule = 'KALUT-42-0123456789ABCDEF';
   const result = await review({
     policy: '## Applicable policies\n- **' + rule + '** Count only pending items.',
-    mutate: v => {
+    mutate: (v, input, output) => {
+      if (output.properties.coverage.properties.reviewed.items.properties.rule_id) {
+        v.coverage.reviewed[0].rule_id = rule;
+        v.coverage.not_reviewed[0].rule_id = null;
+      }
       delete v.accepted[0].finding.policy_id;
       v.accepted[0].finding.rule_id = rule;
     },
@@ -103,7 +111,12 @@ test('frozen rule binding preserves evidence and growth metadata', async () => {
   assert.equal(result.findings[0].policy_id, 42);
   assert.equal(result.findings[0].root_cause, issue.root_cause);
   assert.equal(result.findings[0].evidence.length, 2);
-  assert.deepEqual(result.coverage, coverage);
+  const expected = structuredClone(coverage);
+  if (contract.$defs?.ReviewCoverageEntry?.properties?.rule_id &&
+      contract.$defs?.ReviewUnreviewedEntry?.properties?.rule_id) {
+    Object.assign(expected.reviewed[0], { rule_id: rule, policy_id: 42 });
+  }
+  assert.deepEqual(result.coverage, expected);
 });
 
 test('three reviewer observations become one attributed finding with verified evidence', async () => {
@@ -195,5 +208,112 @@ test('only explicit checked rule coverage supports a clean approval with a negot
     assert.equal(result.summary.status,status);
     if (status === 'commented') assert.match(result.summary.text,/coverage is incomplete/);
     else assert.equal(result.coverage.reviewed[0].policy_id,42);
+  }
+});
+
+const rule = 'KALUT-42-0123456789ABCDEF';
+const negotiatedSchema = {
+  ...contract, $defs: {
+    ...contract.$defs,
+    StructuredFinding: {
+      ...contract.$defs.StructuredFinding,
+      properties: {
+        ...contract.$defs.StructuredFinding.properties,
+        issue_type: { type: 'string', pattern: '^[a-z][a-z0-9_]*$', minLength: 1, maxLength: 100 },
+        root_cause: { type: 'string', minLength: 1, maxLength: 1000 },
+        practice: { type: 'string', minLength: 1, maxLength: 300 },
+      },
+    },
+    ReviewCoverageEntry: { properties: { rule_id: { type: 'string' } } },
+    ReviewUnreviewedEntry: { properties: { rule_id: { type: 'string' } } },
+  },
+};
+const policyWithRule = '## Applicable policies\n- **' + rule + '** Count only pending items.';
+
+function checkedVerdict(v) {
+  v.coverage = {
+    reviewed: [{ area: 'Counting pending items', rule_id: rule }],
+    not_reviewed: [{ area: 'Full policy source', rule_id: null, reason: 'Only the rule excerpt was supplied.' }],
+  };
+  if (v.accepted.length) {
+    const { finding } = v.accepted[0];
+    delete finding.policy_id;
+    finding.rule_id = rule;
+  }
+}
+
+for (const clean of [true, false]) {
+  test('correct contradictory rule coverage once with ' + (clean ? 'no findings' : 'an accepted finding'), async () => {
+    const calls = [];
+    const result = await review({
+      clean, policy: policyWithRule, schema: negotiatedSchema, calls,
+      mutate(v, input) {
+        checkedVerdict(v);
+        if (!input.correction) {
+          v.coverage.not_reviewed[0].rule_id = rule;
+          if (!clean) v.accepted[0].finding.issue_type = 'Duplicate payment';
+        } else {
+          assert.match(input.correction.instruction, /rule_id/);
+          assert.match(input.correction.instruction, /null/);
+          assert.deepEqual(input.allowed_rule_ids, [rule]);
+          assert.equal(input.candidates.length, clean ? 0 : 3);
+        }
+      },
+    });
+    assert.deepEqual(calls, ['reviewer1', 'reviewer2', 'reviewer3',
+      ...(clean ? [] : ['grouping']), 'judge', 'judge', ...(clean ? [] : ['editing'])]);
+    assert.deepEqual(result.coverage.reviewed, [{ area: 'Counting pending items', rule_id: rule, policy_id: 42 }]);
+    assert.equal(result.coverage.not_reviewed[0].rule_id, undefined);
+    assert.equal(result.summary.status, clean ? 'approved' : 'changes_requested');
+    if (!clean) {
+      assert.equal(result.findings[0].rule_id, rule);
+      assert.equal(result.findings[0].issue_type, issue.issue_type);
+      assert.equal(result.findings[0].evidence.length, 2);
+    }
+  });
+}
+
+for (const [field, value] of [
+  ['issue_type', 'duplicate charge'], ['issue_type', 'a'.repeat(101)],
+  ['root_cause', 'b'.repeat(1001)], ['practice', 'c'.repeat(301)],
+]) {
+  test('correct invalid ' + field + ' of length ' + value.length + ' before editing', async () => {
+    const calls = [];
+    const result = await review({
+      schema: negotiatedSchema, calls,
+      mutate(v, input) {
+        if (!input.correction) v.accepted[0].finding[field] = value;
+      },
+    });
+    assert.equal(result.findings[0][field], issue[field]);
+    assert.deepEqual(calls.slice(3), ['grouping', 'judge', 'judge', 'editing']);
+  });
+}
+
+test('repeated or inconsistent corrections cannot bypass validation or start another retry', async () => {
+  for (const second of ['overlap', 'bad type', 'missing candidate']) {
+    const calls = [];
+    await assert.rejects(review({
+      policy: policyWithRule, schema: negotiatedSchema, calls,
+      mutate(v, input) {
+        checkedVerdict(v);
+        if (!input.correction || second === 'overlap') v.coverage.not_reviewed[0].rule_id = rule;
+        else if (second === 'bad type') v.accepted[0].finding.issue_type = 'Duplicate payment';
+        else v.accepted[0].members.pop();
+      },
+    }), { reason: 'output_validation_failed' });
+    assert.deepEqual(calls.slice(3), ['grouping', 'judge', 'judge']);
+  }
+});
+
+test('native judge validation shares a single correction budget and provider denial stops immediately', async () => {
+  for (const [code, attempts] of [[failure.schema, 2], [failure.access, 1]]) {
+    const calls = [];
+    await assert.rejects(review({
+      calls, wrap: true, clean: true, schema: negotiatedSchema, policy: policyWithRule,
+      mutate() { throw new RoleFailure('judge', code); },
+    }));
+    assert.equal(calls.filter(role => role === 'judge').length, attempts);
+    assert.ok(!calls.includes('editing'));
   }
 });

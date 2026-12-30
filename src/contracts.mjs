@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ensure, findingLevels, ReviewError, validate } from './common.mjs';
-import { checkAttribution, growthFields, growthReport, relativeLocation, verifiedEvidence } from './growth.mjs';
+import { checkAttribution, checkVerdictFormat, growthFields, growthReport, relativeLocation, verifiedEvidence } from './growth.mjs';
 
 const str = { type: 'string' };
 const strings = { type: 'array', items: str };
@@ -55,15 +55,29 @@ function citationSchema(ruleIds, findingSchema, report) {
     : nullable('string');
   return verdictFor(object(properties), report);
 }
-async function completeDecisions(agent, role, stage, input, schema, requiredIds, readGroups) {
+async function completeDecisions(agent, role, stage, input, schema, requiredIds, readGroups, format) {
   const allowed = new Set(requiredIds);
-  const request = { ...input, required_ids: requiredIds };
+  let request = { ...input, required_ids: requiredIds };
   // An enum guides constrained decoding. Larger reviews still use the same exact coverage check.
   const outputSchema = requiredIds.length > 0 && requiredIds.length <= 250
     ? { ...schema, $defs: { responseId: { type: 'string', enum: requiredIds } } }
     : schema;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const response = validate(schema, await agent(role, request, outputSchema), stage);
+    let response;
+    try {
+      response = validate(schema, await agent(role, request, outputSchema), stage);
+      format?.check(response);
+    } catch (error) {
+      // Share the candidate correction budget. Never echo a rejected answer,
+      // a provider message or untrusted field contents into the next request.
+      if (!format || attempt || !(error instanceof ReviewError) || error.reason !== 'output_validation_failed') throw error;
+      console.warn('Kalut review: retrying policy judgment (invalid verdict format).');
+      request = { ...request, correction: {
+        instruction: 'Return the entire corrected verdict using the same evidence. Account for each required_ids entry exactly once. ' +
+          'Check all required fields and types against the schema.' + format.guidance,
+      } };
+      continue;
+    }
     const groups = readGroups(response);
     const seen = new Set();
     const repeated = new Set();
@@ -84,13 +98,13 @@ async function completeDecisions(agent, role, stage, input, schema, requiredIds,
       throw new ReviewError(`${stage} did not account for every candidate exactly once after correction (${counts}).`, 'output_validation_failed');
     }
     console.warn(`Kalut review: retrying ${stage} (${counts}).`);
-    request.correction = {
+    request = { ...request, correction: {
       instruction: 'Return the entire corrected answer. Use every required_ids entry exactly once. Omit empty groups. When required_ids is empty return empty decision lists.',
       missing_ids: missing,
       repeated_ids: [...repeated],
       unknown_id_count: unknown,
       empty_group_count: empty,
-    };
+    } };
   }
 }
 // Empty groups and comments carry no judgment. Keep the judge's coverage
@@ -136,6 +150,9 @@ export async function orchestrate({ agent, policy, policySeverities, diff, locat
   const context = { ...guidance, diff,
     location_guidance: 'Use repository-relative paths and head lines after a rename. For deleted files use original paths and base lines. Identify the change that caused each defect. Keep unrelated existing issues out of the review.' };
   const growth = growthFields(schema);
+  const descriptors = Object.keys(growth.limits)
+    .map(key => ' ' + key + ' must be nonblank. ' + growth.finding[key].description).join('');
+  if (descriptors) context.finding_guidance = descriptors.trim();
   // Older frozen output schemas may predate suggestion support.
   const legacy = !policySeverities && !schema.$defs?.FindingEvidenceSeverity?.enum?.includes('suggestion');
   const severity = legacy ? { type:'string', enum:findingLevels.slice(1) } : finding.properties.severity;
@@ -178,14 +195,23 @@ export async function orchestrate({ agent, policy, policySeverities, diff, locat
   }
   const judgeSchema = rules ? citationSchema(ruleIds, findingSchema, judgeReport)
     : verdictFor(findingSchema, judgeReport);
+  const coverage = hasRules
+    ? ' Use each allowed rule_id exactly once across coverage.reviewed and coverage.not_reviewed combined. ' +
+      'Assess the supplied rule text. If it cannot be checked, list it only in not_reviewed with a reason. ' +
+      'Use rule_id null for general areas and limitations such as unavailable original policy documents. ' +
+      'Give each area a distinct name. Never infer coverage from absence of findings.'
+    : '';
   const verdict = await completeDecisions(agent, 'judge', 'policy judgment', {
     ...context, candidates, groups: grouped.groups,
     ...(Object.keys(growth.report).length ? { reviewer_reports: attempts.map(a => a.value.report) } : {}),
     allowed_rule_ids: ruleIds,
     task: 'Verify every candidate. Demonstrate a reachable trigger and check the proposed fix against requirements and exceptions. Reject unsupported claims, unrelated old issues and fixes that contradict policy. Include one decisive proof and reference only distinct supporting facts. Across accepted and rejected, copy every candidate.id exactly once into members. A merged finding includes all supporting IDs. An empty input needs two empty lists. When allowed_rule_ids is provided, cite an exact listed ID for a policy violation. Use null only for an independently evidenced general code issue.' +
-      (hasRules ? ' Report coverage of supplied rules explicitly. For each rule, give its exact rule_id, a distinct descriptive area and either reviewed or not_reviewed with a reason. Never infer coverage from absence of findings. Use null only for general areas.' : '') +
+      coverage +
       (aiPolicies.length ? ' In policy_decisions, return exactly one entry for each ai_decision policy cited by accepted findings. Choose one shared severity based on all its verified impact in this review. Omit fixed policies and policies with no accepted findings. The policy ID is the number in KALUT-<policy_id>-<digest>.' : ''),
-  }, judgeSchema, ids, output => [...output.accepted, ...output.rejected].map(group => group.members));
+  }, judgeSchema, ids, output => [...output.accepted, ...output.rejected].map(group => group.members), {
+    check: output => checkVerdictFormat(output, growth.limits, rules),
+    guidance: coverage + descriptors,
+  });
   const findings = verdict.accepted.map(decision => {
     const { identity, ...result } = decision.finding;
     checkAttribution(result);
@@ -211,13 +237,10 @@ export async function orchestrate({ agent, policy, policySeverities, diff, locat
   let limitation;
   if (hasRules) {
     const checked = new Set();
-    const seen = new Set();
     for (const [kind, entries] of Object.entries(verdict.coverage)) {
       for (const entry of entries) {
         const id = entry.rule_id;
         if (id == null) { delete entry.rule_id; continue; }
-        ensure(rules.has(id) && !seen.has(id),'Unknown or duplicate coverage rule.', 'output_validation_failed');
-        seen.add(id);
         entry.policy_id = rules.get(id);
         if (kind === 'reviewed') checked.add(id);
       }

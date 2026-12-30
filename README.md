@@ -17,7 +17,7 @@ On GitHub.com, the pinned reusable workflow supports two ways to deliver Kalut. 
 - **Bundled** (default) works on Linux, macOS and Windows. GitHub fetches the action from the same revision as the workflow. Its JavaScript dependencies are included. You need Git and Bash, which are available on GitHub-hosted runners. You can omit `distribution` and keep your existing `runner_label` and `runtime`.
 - **Preinstalled** runs on a dedicated Linux x86-64 or ARM64 runner. Follow the [runner image guide](runner-image/README.md) to verify and preload the image on each host, then use the [preinstalled example](examples/github-preinstalled.yml). A fresh, one-job container runs the CLI already in the image. Each job still fetches the checkout action and your Git history. It uses `runtime: api`. Runner labels route jobs, so restrict access to trusted private repositories and workflows separately.
 
-Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.7.0 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
+Upgrading from an earlier version? Change the commit after `@` to the reviewed v0.7.1 revision. For the preinstalled option, deploy the matching image first and check branch protection for the new `preinstalled` job. A missing or mismatched CLI fails the job without downloading a replacement. The GitLab example continues to use the standalone CLI.
 
 ### Reading reports after a plan expires
 
@@ -189,6 +189,8 @@ jobs:
 ### Compatibility and verification
 
 The judge checks coverage even when reviewers find no issues. The supervisor skips grouping when there are no candidates and skips comment editing when there are no accepted findings. For a clean review, the summary identifies a reviewed area and any reported gaps. The coverage section retains the full list.
+
+Each supplied rule ID belongs in just one coverage entry. General limitations such as unavailable source documents use a null rule ID. The supervisor checks coverage and finding descriptors before it requests edited comments. If the verdict has a format error, the judge can correct it once using the same evidence. Candidate accounting and format errors share that single correction. A second invalid verdict stops submission.
 
 Core returns a versioned execution plan linked to the prepared merge request and commit. Every reviewer gets one role prompt, the master instructions and frozen policy. An explicit trusted `instructions_file` replaces the role prompt. The supervisor enforces parallel reviewers, grouping, judging, comment editing, schema checks and a completed receipt. Unsupported or incomplete plans fail closed. Jobs prepared before this feature retain the legacy prompt path.
 
